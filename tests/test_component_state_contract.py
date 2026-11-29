@@ -83,10 +83,19 @@ def _depth(value: object) -> int:
     return depth
 
 
-def test_the_depth_limit_is_far_below_where_python_fails():
-    """Guards the limit's reason: every supported Python encodes and decodes
-    well past it (3.11 fails near 965)."""
-    assert MAX_COMPONENT_STATE_DEPTH <= 600
+def test_the_depth_limit_is_512():
+    """The published value (OpenAPI, docs/architecture.md). Every supported
+    Python encodes and decodes well past it: 3.11 fails near 965."""
+    assert MAX_COMPONENT_STATE_DEPTH == 512
+
+
+def test_the_api_description_states_the_limit():
+    """The PUT description and its 422 both state the limit core enforces."""
+    from nthlayer_core.openapi_spec import OPENAPI
+
+    put = OPENAPI["paths"]["/component-state/{component}"]["put"]
+    for text in (put["description"], put["responses"]["422"]["description"]):
+        assert f"{MAX_COMPONENT_STATE_DEPTH} " in text, text
 
 
 _BODIES = [
@@ -171,7 +180,10 @@ class TestRefused:
         assert resp.status_code == 422
         assert (await client.get("/component-state/mod")).json() == {
             **self._BEFORE, "component": "mod"}
-        return resp.json()
+        error = resp.json()
+        # Every refusal says why, in the error envelope's detail.
+        assert isinstance(error["detail"]["message"], str) and error["detail"]["message"]
+        return error
 
     @pytest.mark.parametrize("raw", [
         b"[]", b'[{"a": 1}]', b'"text"', b"3", b"1.5", b"true", b"null", b"",
@@ -248,6 +260,38 @@ class TestRefused:
         assert refused.value.code == "not_json"
         assert str(MAX_COMPONENT_STATE_DEPTH) in str(refused.value)
         assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
+    @pytest.mark.parametrize("position", ["before", "after", "both"])
+    @pytest.mark.parametrize("bad", ["too-deep-object", "too-deep-array", "non-string-key"])
+    def test_the_walk_reaches_a_bad_branch_beside_plain_values(self, store, position, bad):
+        """The walk must not stop at the first plain value it meets: the
+        offending branch sits among scalars, before and after it in the
+        object, and inside a list of scalars."""
+        branch = {
+            "too-deep-object": _nested(MAX_COMPONENT_STATE_DEPTH, "object"),
+            "too-deep-array": _nested(MAX_COMPONENT_STATE_DEPTH, "array"),
+            "non-string-key": {"inner": {1: "y"}},
+        }[bad]
+        state: dict = {}
+        if position in ("before", "both"):
+            state.update({"x": 1, "s": "text", "n": None})
+        state["bad"] = ["plain", 2, branch, 3.5]
+        if position in ("after", "both"):
+            state.update({"y": True, "z": [1, 2]})
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == "not_json"
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
+    @pytest.mark.parametrize("bad", ["too-deep-object", "too-deep-array"])
+    async def test_a_too_deep_branch_beside_plain_values_over_http(self, client, bad):
+        container = "object" if bad == "too-deep-object" else "array"
+        inner = _nested_raw(MAX_COMPONENT_STATE_DEPTH, container)
+        raw = b'{"x": 1, "s": "t", "deep": [1, ' + inner + b', "z"], "y": 2}'
+        error = await self._refused(
+            client, content=raw, headers={"content-type": "application/json"})
+        assert error["error"] == "invalid_json"
 
     @pytest.mark.parametrize("shape", ["dict", "list", "two-references", "through-a-tuple"])
     def test_the_store_refuses_a_state_that_contains_itself(self, store, shape):
