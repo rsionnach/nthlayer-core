@@ -862,6 +862,8 @@ class Store(VerdictStore):
                 f"component state must not have a top-level "
                 f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
             )
+        # The key check walks the whole state, so it sits in the try with the
+        # encoding: a state nested too deeply raises RecursionError in either.
         try:
             keys_are_strings = _all_keys_are_strings(state)
             # Text is stored as UTF-8, not \u-escaped: a lone surrogate
@@ -899,7 +901,10 @@ class Store(VerdictStore):
             return None
         if row["state"] is not None:
             return {**json.loads(row["state"]), COMPONENT_STATE_RESERVED_KEY: row["component"]}
-        legacy = {key: row[key] for key in ("component", "last_cursor", "hysteresis_state", "dedup_cache")}
+        legacy = {
+            key: row[key]
+            for key in (COMPONENT_STATE_RESERVED_KEY, "last_cursor", "hysteresis_state", "dedup_cache")
+        }
         if legacy["hysteresis_state"]:
             legacy["hysteresis_state"] = json.loads(legacy["hysteresis_state"])
         if legacy["dedup_cache"]:

@@ -25,7 +25,7 @@ from nthlayer_common.overrides import (
     apply_override_to_verdict,
 )
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
-from nthlayer_core.store import InvalidComponentState, Store
+from nthlayer_core.store import COMPONENT_STATE_RESERVED_KEY, InvalidComponentState, Store
 
 logger = structlog.get_logger()
 
@@ -897,7 +897,8 @@ async def put_component_state(request: Request) -> JSONResponse:
     except InvalidComponentState as exc:
         if exc.code == "reserved_key":
             return JSONResponse(
-                {"error": "reserved_key", "detail": {"key": "component", "message": str(exc)}},
+                {"error": "reserved_key",
+                 "detail": {"key": COMPONENT_STATE_RESERVED_KEY, "message": str(exc)}},
                 status_code=422,
             )
         return JSONResponse(

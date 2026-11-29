@@ -253,12 +253,16 @@ Core-specific methods (not on the VerdictStore ABC):
   them via `underlying_verdict`.
 - `put_component_state(component, state)` → `int` (stored bytes) /
   `get_component_state(component)` → `dict | None`. The whole object
-  round-trips exactly; the read adds `component`. Until 4.0.x only
+  round-trips exactly; the read adds `component`. Through 4.0.x only
   `last_cursor`, `hysteresis_state` and `dedup_cache` were kept and every
   other key was dropped with a 200, so no worker module restored state
   [opensrm-youu]. `InvalidComponentState` (`code`: `not_an_object`,
   `reserved_key`, `not_json`) for a state that could not be returned as
   sent; nothing is written.
+  The endpoint logs `component_state_stored` (`component`, `bytes`) at
+  info for every stored PUT. Workers PUT once per module per cycle, so
+  expect it at that rate: it is there to choose a size cap from
+  (opensrm-youu); lower the level or sample it once a cap exists.
 - `_migrate()` runs in `_init_schema` after the `CREATE TABLE IF NOT
   EXISTS` script, which does not alter a table that exists. It adds
   `component_state.state` to a database created by 4.0.x, inside a write
@@ -309,6 +313,19 @@ Core-specific methods (not on the VerdictStore ABC):
 - `test_api_component_state.py` — TestPutComponentState (save,
   overwrite, invalid_body), TestGetComponentState (get_existing,
   get_nonexistent, empty_dict_roundtrip, roundtrip_preserves_state).
+- `test_component_state_contract.py` (opensrm-youu) — the generic
+  contract, not any worker's key names: TestRoundTrip (an arbitrary nested
+  object comes back from GET as sent plus `component`, through the API and
+  the store), TestRefused (non-object, non-JSON, a top-level `component`
+  key, NaN/Infinity, invalid Unicode, over-deep nesting, non-string keys:
+  422 or `InvalidComponentState`, and the state stored before stays),
+  TestStoredSizeIsLogged. The per-module round trip is the front door's
+  seam test (opensrm-gjf0).
+- `test_component_state_migration.py` (opensrm-youu) — opens a copy of
+  `tests/fixtures/released-4.0.12.sqlite3`, a database written by the
+  published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the
+  column is added, old rows read as they did, other tables are untouched,
+  re-opening and several stores opening at once are safe.
 - `test_api_suppressions.py` — TestPostSuppression (create,
   create_without_related_verdict, missing_*→422), TestGetSuppressions
   (query_all, filter_by_component, filter_by_time_range, empty_result,

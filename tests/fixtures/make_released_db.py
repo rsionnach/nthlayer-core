@@ -5,7 +5,8 @@ writes with the Store under test. It must come from a published wheel, not
 from this checkout: a database made by the code under test already has the
 schema the migration is meant to produce.
 
-Run from anywhere outside a project, naming the released version:
+Run from the repo root, naming the released version. `--no-project` keeps
+this checkout out of the environment, so the Store imported is the wheel's:
 
     uv run --no-project --with nthlayer-core==4.0.12 \
         python tests/fixtures/make_released_db.py tests/fixtures/released-4.0.12.sqlite3
