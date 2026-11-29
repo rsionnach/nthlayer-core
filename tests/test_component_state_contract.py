@@ -439,7 +439,7 @@ class TestRefused:
         assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
 
 
-def _reference_problem(value: object) -> bool:
+def _reference_breaks(value: object) -> bool:
     """True when a state breaks the contract: a non-string key anywhere, or
     objects and arrays nested more than MAX_COMPONENT_STATE_DEPTH levels.
     Written for these tests, independent of the store's walk: it goes level
@@ -492,11 +492,22 @@ def _fine(i: int) -> object:
 
 def _corpus() -> list[tuple[str, object, bool]]:
     """(label, state, breaks the contract) for every placement of each of
-    _BAD_KINDS: the bad
-    branch at each index of a 25-child list and object at the top, and in
-    each slot of a tree of five children per container, three container
-    levels deep (objects and arrays alternating), at every level.
-    Plus the same shapes with no bad branch, which must be accepted."""
+    _BAD_KINDS: at each index of a 25-child list and object at the top, and
+    in each slot of a tree of five children per container, three container
+    levels deep (objects and arrays alternating). Then one non-string key at
+    every position of a 25-key object and at every depth the limit allows.
+    Plus five states with no bad branch, which must be accepted.
+
+    Why it exists: the store walks a state with its own stack
+    (`_state_problem`), and the provenance kill check kept finding walks
+    that skipped some children (the first few, the last, every second, past
+    the fourth, beside a sibling container) yet passed every hand-written
+    case. Here every placement is tried and checked against an independent
+    breadth-first reference, `_reference_breaks`.
+
+    To add a case: append it here with its `breaks` flag, then update the
+    counts in test_the_corpus_reaches_every_placement. They are written out
+    on purpose, so a change that quietly drops cases fails there."""
     cases: list[tuple[str, object, bool]] = []
     width = 25
     for kind in _BAD_KINDS:
@@ -521,7 +532,6 @@ def _corpus() -> list[tuple[str, object, bool]]:
     for kind in _BAD_KINDS:
         for target in targets:
             cases.append((f"tree{list(target)}-{kind}", {"root": tree((), 1, target, kind)}, True))
-    # (9,) names no slot, so this tree holds no bad branch.
     # The key check, closed the same way: one non-string key at every
     # position of a 25-key object at the top, and an object holding one at
     # every depth the limit allows, reached through objects or through arrays.
@@ -545,6 +555,7 @@ def _corpus() -> list[tuple[str, object, bool]]:
                     inner = [inner]
                 state = {"k": inner}
             cases.append((f"key-at-depth[{depth}]-via-{container}", state, True))
+    # (9,) names no slot, so this tree holds no bad branch.
     cases.append(("tree-all-fine", {"root": tree((), 1, (9,), _BAD_KINDS[0])}, False))
     cases.append(("top-list-all-fine", {"k": [_fine(i) for i in range(width)]}, False))
     cases.append(("top-object-all-fine", {f"k{i:02d}": _fine(i) for i in range(width)}, False))
@@ -561,13 +572,13 @@ def test_the_corpus_reaches_every_placement():
     key_cases = 25 + MAX_COMPONENT_STATE_DEPTH + (MAX_COMPONENT_STATE_DEPTH - 1)
     assert len(cases) == placements + key_cases + 5
     for label, state, breaks in cases:
-        assert _reference_problem(state) is breaks, label
+        assert _reference_breaks(state) is breaks, label
     # A bad key at the limit is bad for its key alone: the same state with
     # that key made a string keeps the contract.
     for label, state, _ in cases:
         if label.startswith("key-at-depth[") and f"[{MAX_COMPONENT_STATE_DEPTH}]" in label:
             fixed = json.loads(json.dumps(state))
-            assert _reference_problem(fixed) is False, label
+            assert _reference_breaks(fixed) is False, label
     # The fine cases are the last five; every other case holds a bad branch.
     assert sum(breaks for _, _, breaks in cases) == placements + key_cases
 

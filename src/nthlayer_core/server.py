@@ -884,7 +884,8 @@ async def put_component_state(request: Request) -> JSONResponse:
     Workers persist state after each cycle for crash recovery. A body that
     could not be returned as sent is refused with 422 and the state stored
     before it stays: one that is not an object, has a top-level
-    ``component`` key (GET adds it) or holds NaN or Infinity.
+    ``component`` key (GET adds it), nests objects and arrays more than
+    MAX_COMPONENT_STATE_DEPTH (512) levels, or holds NaN or Infinity.
     """
     component = request.path_params["component"]
     body, err = await _parse_json_body(request)
