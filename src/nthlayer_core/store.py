@@ -862,10 +862,8 @@ class Store(VerdictStore):
                 f"component state must not have a top-level "
                 f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
             )
-        # The key check walks the whole state, so it sits in the try with the
-        # encoding: a state nested too deeply raises RecursionError in either.
+        keys_are_strings = _all_keys_are_strings(state)
         try:
-            keys_are_strings = _all_keys_are_strings(state)
             # Text is stored as UTF-8, not \u-escaped: a lone surrogate
             # (which a response could not carry either) fails here, as a
             # UnicodeEncodeError, which is a ValueError.
@@ -1016,9 +1014,17 @@ class Store(VerdictStore):
 
 
 def _all_keys_are_strings(value: Any) -> bool:
-    """True when every object key, at any depth, is a string."""
-    if isinstance(value, dict):
-        return all(isinstance(k, str) and _all_keys_are_strings(v) for k, v in value.items())
-    if isinstance(value, (list, tuple)):
-        return all(_all_keys_are_strings(item) for item in value)
+    """True when every object key, at any depth, is a string. Walks with a
+    list, not by recursion: how deep a state may nest is then set by the JSON
+    encoder alone, not by how many Python frames this walk would take (which
+    differs between Python versions)."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if not all(isinstance(key, str) for key in item):
+                return False
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
     return True
