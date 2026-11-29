@@ -74,6 +74,13 @@ class TestRoundTrip:
         store.put_component_state("mod", body)
         assert store.get_component_state("mod") == {**body, "component": "mod"}
 
+    async def test_a_deeply_nested_body_round_trips(self, client):
+        body: dict = {"leaf": 1}
+        for _ in range(200):
+            body = {"a": [body]}
+        assert (await client.put("/component-state/mod", json=body)).status_code == 200
+        assert (await client.get("/component-state/mod")).json() == {**body, "component": "mod"}
+
     async def test_a_second_put_replaces_the_whole_state(self, client):
         await client.put("/component-state/mod", json={"a": 1, "b": {"c": 2}})
         await client.put("/component-state/mod", json={"b": {"d": 3}})
@@ -154,6 +161,24 @@ class TestRefused:
         error = await self._refused(
             client, content=raw, headers={"content-type": "application/json"})
         assert error["error"] == "invalid_json"
+
+    async def test_a_body_nested_beyond_what_can_be_parsed(self, client):
+        raw = b'{"a": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+        error = await self._refused(
+            client, content=raw, headers={"content-type": "application/json"})
+        assert error["error"] == "invalid_json"
+
+    def test_the_store_refuses_a_state_nested_too_deeply(self, store):
+        state: dict = {}
+        inner = state
+        for _ in range(100_000):
+            inner["a"] = {}
+            inner = inner["a"]
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == "not_json"
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
 
     @pytest.mark.parametrize("state,code", [
         ([], "not_an_object"), ("text", "not_an_object"), (None, "not_an_object"),

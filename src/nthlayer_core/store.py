@@ -861,15 +861,20 @@ class Store(VerdictStore):
                 f"component state must not have a top-level "
                 f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
             )
-        if not _all_keys_are_strings(state):
-            # json.dumps would write 1 as "1": stored, but not as sent.
-            raise InvalidComponentState("not_json", "component state keys must be strings")
         try:
+            keys_are_strings = _all_keys_are_strings(state)
             encoded = json.dumps(state, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise InvalidComponentState(
                 "not_json", f"component state is not expressible as JSON: {exc}"
             ) from exc
+        except RecursionError as exc:
+            raise InvalidComponentState(
+                "not_json", "component state is nested too deeply to store"
+            ) from exc
+        if not keys_are_strings:
+            # json.dumps writes the key 1 as "1": stored, but not as sent.
+            raise InvalidComponentState("not_json", "component state keys must be strings")
         with self.write_transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO component_state (component, state) VALUES (?, ?)",
