@@ -605,10 +605,13 @@ PATHS: dict[str, dict] = {
         "put": {
             "summary": "Persist component state",
             "description": (
-                "Workers PUT an opaque JSON state blob (cursor, hysteresis, "
-                "dedup cache, etc.) after each cycle so they can resume after "
-                "crash. The body shape is worker-defined; core treats it as "
-                "opaque."
+                "Workers PUT a JSON object after each cycle so they can "
+                "resume after a crash. The object's shape is the worker's: "
+                "core stores all of it, replacing what the component stored "
+                "before, and GET returns it as sent. A body that is not an "
+                "object, that has a top-level ``component`` key (GET adds "
+                "that key) or that holds NaN or Infinity is refused with "
+                "422, and the previously stored state stays."
             ),
             "operationId": "putComponentState",
             "tags": ["component-state"],
@@ -648,6 +651,19 @@ PATHS: dict[str, dict] = {
                         },
                     },
                 },
+                "422": {
+                    "description": (
+                        "The body cannot be stored and returned as sent: "
+                        "``invalid_json`` (not JSON, not an object, or holding "
+                        "NaN or Infinity) or ``reserved_key`` (a top-level "
+                        "``component`` key). Nothing is written."
+                    ),
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        },
+                    },
+                },
                 "500": {
                     "description": "Store operation failed (opaque to client).",
                     "content": {
@@ -661,9 +677,9 @@ PATHS: dict[str, dict] = {
         "get": {
             "summary": "Retrieve component state",
             "description": (
-                "Workers GET their previously-persisted state blob to resume "
-                "from the last checkpoint. Returns 404 if no state has ever "
-                "been written for this component."
+                "Workers GET the object they last PUT, with ``component`` "
+                "added, to resume from the last checkpoint. Returns 404 if "
+                "no state has ever been written for this component."
             ),
             "operationId": "getComponentState",
             "tags": ["component-state"],
@@ -678,7 +694,7 @@ PATHS: dict[str, dict] = {
             ],
             "responses": {
                 "200": {
-                    "description": "The component_state row previously persisted by the component.",
+                    "description": "The object the component last PUT, plus ``component``.",
                     "content": {
                         "application/json": {
                             "schema": {"$ref": "#/components/schemas/ComponentState"},
@@ -1212,25 +1228,17 @@ SCHEMAS: dict[str, dict] = {
     "ComponentState": {
         "type": "object",
         "description": (
-            "A worker's persisted processing state. Shape matches the "
-            "``component_state`` table columns returned by "
-            "``Store.get_component_state`` (``SELECT *``); the "
-            "``hysteresis_state`` and ``dedup_cache`` JSON blobs are "
-            "decoded into objects."
+            "A worker's persisted processing state: the object it last "
+            "PUT, whatever its keys, plus ``component``. A row written by "
+            "nthlayer-core 4.0.x or earlier and not since has instead the "
+            "three keys that release stored: ``last_cursor``, "
+            "``hysteresis_state`` and ``dedup_cache``."
         ),
         "required": ["component"],
         "properties": {
-            "component": {"type": "string"},
-            "last_cursor": {"type": "string", "nullable": True},
-            "hysteresis_state": {
-                "type": "object",
-                "additionalProperties": True,
-                "nullable": True,
-            },
-            "dedup_cache": {
-                "type": "object",
-                "additionalProperties": True,
-                "nullable": True,
+            "component": {
+                "type": "string",
+                "description": "Added by core on read; never part of the stored object.",
             },
         },
         "additionalProperties": True,

@@ -27,7 +27,20 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.5.0"
+SCHEMA_VERSION = "1.5.1"
+
+
+class InvalidComponentState(ValueError):
+    """A component state core cannot store and hand back as it was sent.
+    ``code`` says why: ``not_an_object``, ``reserved_key`` or ``not_json``."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+# GET /component-state adds this key to the stored body.
+COMPONENT_STATE_RESERVED_KEY = "component"
 
 _SCHEMA = """
 -- Verdicts (v1.5: string IDs, JSON content)
@@ -97,12 +110,15 @@ CREATE TABLE IF NOT EXISTS heartbeats (
     PRIMARY KEY (component, instance_id)
 );
 
--- Component state (persistent across restarts)
+-- Component state (persistent across restarts). `state` is the whole body
+-- a component PUT, as JSON. The three columns before it are what core
+-- stored up to 4.0.x: read for rows not written since, never written now.
 CREATE TABLE IF NOT EXISTS component_state (
     component TEXT PRIMARY KEY,
     last_cursor TEXT,
     hysteresis_state TEXT,
-    dedup_cache TEXT
+    dedup_cache TEXT,
+    state TEXT
 );
 
 -- Suppression audit trail (CRUD deferred to P2-B.1; table created for forward compat)
@@ -175,10 +191,23 @@ class Store(VerdictStore):
     def _init_schema(self) -> None:
         conn = self._get_conn()
         conn.executescript(_SCHEMA)
+        self._migrate()
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
             ("schema_version", SCHEMA_VERSION),
         )
+
+    def _migrate(self) -> None:
+        """Bring a database created by an earlier release up to _SCHEMA.
+        `CREATE TABLE IF NOT EXISTS` leaves an existing table as it is, so a
+        column added since has to be added here."""
+        # 1.5.0 -> 1.5.1 (opensrm-youu): component_state.state. Checked
+        # inside the write transaction, so two processes opening one
+        # database do not both add it.
+        with self.write_transaction() as conn:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(component_state)")}
+            if "state" not in columns:
+                conn.execute("ALTER TABLE component_state ADD COLUMN state TEXT")
 
     @contextmanager
     def write_transaction(self):
@@ -811,32 +840,61 @@ class Store(VerdictStore):
 
     # -- Component state operations --
 
-    def put_component_state(self, component: str, state: dict[str, Any]) -> None:
+    def put_component_state(self, component: str, state: dict[str, Any]) -> int:
+        """Store a component's state, replacing what it stored before, and
+        return the stored size in bytes.
+
+        The whole object is kept, whatever its keys (opensrm-youu: only three
+        named keys used to be). Raises InvalidComponentState for a state that
+        could not be handed back as sent: not an object, carrying the
+        ``component`` key that the read adds, or not expressible as JSON
+        (NaN, Infinity, a non-string key, a value JSON has no form for).
+        """
+        if not isinstance(state, dict):
+            raise InvalidComponentState(
+                "not_an_object",
+                f"component state must be a JSON object, got {type(state).__name__}",
+            )
+        if COMPONENT_STATE_RESERVED_KEY in state:
+            raise InvalidComponentState(
+                "reserved_key",
+                f"component state must not have a top-level "
+                f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
+            )
+        if not _all_keys_are_strings(state):
+            # json.dumps would write 1 as "1": stored, but not as sent.
+            raise InvalidComponentState("not_json", "component state keys must be strings")
+        try:
+            encoded = json.dumps(state, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise InvalidComponentState(
+                "not_json", f"component state is not expressible as JSON: {exc}"
+            ) from exc
         with self.write_transaction() as conn:
             conn.execute(
-                """INSERT OR REPLACE INTO component_state (component, last_cursor, hysteresis_state, dedup_cache)
-                   VALUES (?, ?, ?, ?)""",
-                (
-                    component,
-                    state.get("last_cursor"),
-                    json.dumps(state.get("hysteresis_state")) if state.get("hysteresis_state") is not None else None,
-                    json.dumps(state.get("dedup_cache")) if state.get("dedup_cache") is not None else None,
-                ),
+                "INSERT OR REPLACE INTO component_state (component, state) VALUES (?, ?)",
+                (component, encoded),
             )
+        return len(encoded.encode("utf-8"))
 
     def get_component_state(self, component: str) -> dict[str, Any] | None:
+        """A component's stored state plus ``component``, or None if it has
+        stored none. A row written before core kept the whole body has no
+        ``state``: it reads as it did then, as its three named columns."""
         conn = self._get_conn()
         row = conn.execute(
             "SELECT * FROM component_state WHERE component = ?", (component,)
         ).fetchone()
         if row is None:
             return None
-        result = dict(row)
-        if result.get("hysteresis_state"):
-            result["hysteresis_state"] = json.loads(result["hysteresis_state"])
-        if result.get("dedup_cache"):
-            result["dedup_cache"] = json.loads(result["dedup_cache"])
-        return result
+        if row["state"] is not None:
+            return {**json.loads(row["state"]), COMPONENT_STATE_RESERVED_KEY: row["component"]}
+        legacy = {key: row[key] for key in ("component", "last_cursor", "hysteresis_state", "dedup_cache")}
+        if legacy["hysteresis_state"]:
+            legacy["hysteresis_state"] = json.loads(legacy["hysteresis_state"])
+        if legacy["dedup_cache"]:
+            legacy["dedup_cache"] = json.loads(legacy["dedup_cache"])
+        return legacy
 
     # -- Retention maintenance --
 
@@ -940,3 +998,12 @@ class Store(VerdictStore):
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+def _all_keys_are_strings(value: Any) -> bool:
+    """True when every object key, at any depth, is a string."""
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _all_keys_are_strings(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(_all_keys_are_strings(item) for item in value)
+    return True

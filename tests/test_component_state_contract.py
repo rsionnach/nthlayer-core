@@ -1,0 +1,195 @@
+"""The component-state contract: core stores a component's state as sent.
+
+opensrm-youu: PUT /component-state kept three keys and dropped the rest with
+a 200, so no worker module restored anything after a restart. The contract
+pinned here is generic on purpose (Rob, 2026-11-29): whatever JSON object a
+component PUTs comes back from GET, plus `component`. The keys each worker
+module writes are checked where the modules live, in the front door's seam
+test (opensrm-gjf0), not copied here.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+import structlog
+from httpx import ASGITransport, AsyncClient
+
+from nthlayer_core.server import app, set_store
+from nthlayer_core.store import InvalidComponentState, Store
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "test.db")
+    set_store(s)
+    yield s
+    s.close()
+    set_store(None)
+
+
+@pytest.fixture
+async def client(store):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+_NESTED = {
+    "cursor": "2026-11-29T08:00:00+00:00",
+    "windows": {"w-1": {"events": [{"id": "e1", "n": 1}, {"id": "e2", "n": None}], "open": True}},
+    "levels": {"svc-a": "advisor"},
+    "counts": [0, 1, -2, 3.5, 12345678901234567890],
+    "flags": {"on": True, "off": False, "unset": None},
+    "empty": {"list": [], "object": {}, "string": ""},
+    "unicode": "naïve — 日本語 ✓",
+    "deep": {"a": {"b": {"c": {"d": [[[1]]]}}}},
+}
+
+_BODIES = [
+    pytest.param(_NESTED, id="nested"),
+    pytest.param({}, id="empty-object"),
+    pytest.param({"only": None}, id="single-null"),
+    # Core's old column names carry no meaning any more: they are just keys.
+    pytest.param({"last_cursor": "c", "hysteresis_state": [1], "dedup_cache": "x"}, id="old-column-names"),
+    pytest.param({"last_cursor": None, "hysteresis_state": None, "dedup_cache": None}, id="old-names-null"),
+    # Nor does the name of the column the body is stored in.
+    pytest.param({"state": {"state": 1}}, id="key-named-state"),
+    pytest.param({"": 1, " ": 2, "a.b": 3, "a/b": 4}, id="odd-keys"),
+]
+
+
+class TestRoundTrip:
+    @pytest.mark.parametrize("body", _BODIES)
+    async def test_get_returns_the_body_plus_component(self, client, body):
+        put = await client.put("/component-state/mod", json=body)
+        assert put.status_code == 200
+        assert put.json() == {"ok": True, "component": "mod"}
+        got = await client.get("/component-state/mod")
+        assert got.status_code == 200
+        assert got.json() == {**body, "component": "mod"}
+
+    @pytest.mark.parametrize("body", _BODIES)
+    def test_the_store_does_the_same(self, store, body):
+        store.put_component_state("mod", body)
+        assert store.get_component_state("mod") == {**body, "component": "mod"}
+
+    async def test_a_second_put_replaces_the_whole_state(self, client):
+        await client.put("/component-state/mod", json={"a": 1, "b": {"c": 2}})
+        await client.put("/component-state/mod", json={"b": {"d": 3}})
+        assert (await client.get("/component-state/mod")).json() == {
+            "b": {"d": 3}, "component": "mod"}
+
+    async def test_components_do_not_share_state(self, client):
+        await client.put("/component-state/one", json={"k": 1})
+        await client.put("/component-state/two", json={"k": 2})
+        assert (await client.get("/component-state/one")).json() == {"k": 1, "component": "one"}
+        assert (await client.get("/component-state/two")).json() == {"k": 2, "component": "two"}
+
+    async def test_state_survives_a_new_store_on_the_same_file(self, client, store, tmp_path):
+        await client.put("/component-state/mod", json=_NESTED)
+        store.close()
+        reopened = Store(tmp_path / "test.db")
+        try:
+            assert reopened.get_component_state("mod") == {**_NESTED, "component": "mod"}
+        finally:
+            reopened.close()
+
+    def test_the_caller_s_dict_is_not_changed(self, store):
+        body = {"a": {"b": 1}}
+        store.put_component_state("mod", body)
+        assert body == {"a": {"b": 1}}
+
+    async def test_never_put_is_404(self, client):
+        resp = await client.get("/component-state/mod")
+        assert resp.status_code == 404
+        assert resp.json() == {"error": "not_found", "detail": {"component": "mod"}}
+
+
+class TestRefused:
+    """A body core cannot hand back faithfully is refused, and what was
+    stored before it stays."""
+
+    _BEFORE = {"kept": True}
+
+    async def _refused(self, client, **put_kwargs) -> dict:
+        await client.put("/component-state/mod", json=self._BEFORE)
+        resp = await client.put("/component-state/mod", **put_kwargs)
+        assert resp.status_code == 422
+        assert (await client.get("/component-state/mod")).json() == {
+            **self._BEFORE, "component": "mod"}
+        return resp.json()
+
+    @pytest.mark.parametrize("raw", [
+        b"[]", b'[{"a": 1}]', b'"text"', b"3", b"1.5", b"true", b"null", b"",
+    ])
+    async def test_a_body_that_is_not_an_object(self, client, raw):
+        error = await self._refused(
+            client, content=raw, headers={"content-type": "application/json"})
+        assert error["error"] == "invalid_json"
+
+    async def test_a_body_that_is_not_json(self, client):
+        error = await self._refused(
+            client, content=b"{not json", headers={"content-type": "application/json"})
+        assert error["error"] == "invalid_json"
+
+    @pytest.mark.parametrize("value", ["mod", "other", None, 1, {"x": 1}])
+    async def test_a_body_with_its_own_component_key(self, client, value):
+        """GET adds `component`; a stored one would be overwritten on the
+        way out, so the PUT is refused whatever the value."""
+        error = await self._refused(client, json={"component": value, "cursor": "c"})
+        assert error["error"] == "reserved_key"
+        assert error["detail"]["key"] == "component"
+
+    async def test_component_as_a_nested_key_is_fine(self, client):
+        body = {"incidents": [{"component": "respond"}], "meta": {"component": 1}}
+        assert (await client.put("/component-state/mod", json=body)).status_code == 200
+        assert (await client.get("/component-state/mod")).json() == {**body, "component": "mod"}
+
+    @pytest.mark.parametrize("raw", [
+        b'{"x": NaN}', b'{"x": Infinity}', b'{"a": {"b": [1, -Infinity]}}',
+    ])
+    async def test_a_number_json_cannot_carry(self, client, raw):
+        """Python's parser reads NaN and Infinity; a response cannot send them."""
+        error = await self._refused(
+            client, content=raw, headers={"content-type": "application/json"})
+        assert error["error"] == "invalid_json"
+
+    @pytest.mark.parametrize("state,code", [
+        ([], "not_an_object"), ("text", "not_an_object"), (None, "not_an_object"),
+        ({"component": "mod"}, "reserved_key"),
+        ({"x": float("nan")}, "not_json"), ({"x": float("inf")}, "not_json"),
+        ({"x": object()}, "not_json"), ({1: "int key"}, "not_json"),
+    ])
+    def test_the_store_refuses_them_too(self, store, state, code):
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == code
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
+
+class TestStoredSizeIsLogged:
+    """No size cap yet: the size is logged so one can be chosen from data."""
+
+    async def test_one_line_per_put_with_the_stored_size(self, client, store):
+        body = {"unicode": "日本語", "list": [1, 2, 3]}
+        with structlog.testing.capture_logs() as logs:
+            await client.put("/component-state/mod", json=body)
+        stored = store._get_conn().execute(
+            "SELECT state FROM component_state WHERE component = 'mod'").fetchone()["state"]
+        assert json.loads(stored) == body
+        assert logs == [{
+            "event": "component_state_stored", "log_level": "info",
+            "component": "mod", "bytes": len(stored.encode("utf-8")),
+        }]
+
+    async def test_a_refused_put_logs_no_size(self, client):
+        with structlog.testing.capture_logs() as logs:
+            await client.put("/component-state/mod", json={"component": "mod"})
+        assert [entry["event"] for entry in logs] == []
+
+    def test_the_store_returns_the_size(self, store):
+        assert store.put_component_state("mod", {}) == len(b"{}")
+        bigger = store.put_component_state("mod", {"k": "v" * 1000})
+        assert bigger > 1000

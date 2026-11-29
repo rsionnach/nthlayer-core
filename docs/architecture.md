@@ -51,7 +51,7 @@ nthlayer-core/
                   # mismatch guard).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
-                  # 10-table schema v1.5.0, WAL mode.
+                  # 10-table schema v1.5.1, WAL mode.
   tests/          # Full HTTP API + store + retention test suite
   tests/smoke/    # Walks every module via pkgutil + asserts every
                   # __all__ resolves; asserts CLI on PATH + --help
@@ -129,8 +129,8 @@ Uses a lookup dict, not regex.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save processing state (cursor, hysteresis, dedup cache); workers call after each cycle for crash recovery. |
-| `GET` | `/component-state/{component}` | 200 `{component, last_cursor, hysteresis_state, dedup_cache, ...}` \| 404 not_found — workers restore on startup to resume from last checkpoint. |
+| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save a component's processing state; workers call after each cycle for crash recovery. The whole JSON object is stored, whatever its keys, replacing the previous one. 422 `invalid_json` for a body that is not an object or holds NaN/Infinity; 422 `reserved_key` for a top-level `component` key (GET adds it). A refused PUT leaves the stored state as it was. Each stored PUT logs `component_state_stored` with `component` and `bytes`; there is no size cap. |
+| `GET` | `/component-state/{component}` | 200 the stored object plus `component` \| 404 not_found — workers restore on startup to resume from last checkpoint. A row written by 4.0.x or earlier and not since reads as `{component, last_cursor, hysteresis_state, dedup_cache}`. |
 
 ### Suppressions
 
@@ -157,7 +157,7 @@ Uses a lookup dict, not regex.
 
 - `GET /health` → `{"status": "ok"}` — liveness check.
 
-## Store (SQLite, v1.5.0 schema)
+## Store (SQLite, v1.5.1 schema)
 
 Unified SQLite store, **owned exclusively by the core process**.
 Workers and bench access via the HTTP API — never directly.
@@ -171,7 +171,7 @@ Workers and bench access via the HTTP API — never directly.
 | `cases` | Bench domain model with lease management. |
 | `change_freezes` | RBAC §7 change freeze documents. |
 | `heartbeats` | Component liveness (upsert per instance). |
-| `component_state` | Persistent state across restarts (cursor, hysteresis, dedup cache). |
+| `component_state` | Persistent state across restarts: `state` holds the whole body a component PUT, as JSON. `last_cursor`, `hysteresis_state` and `dedup_cache` are the pre-1.5.1 columns, read for rows not written since and never written now. |
 | `suppressions` | Suppression audit trail (POST/GET API live; not deferred). |
 | `rekor_anchors` | Forward-compat for v2 Rekor anchoring (empty in v1.5). |
 | `lineage` | Pre-computed transitive closure of verdict ancestry. |
@@ -251,9 +251,21 @@ Core-specific methods (not on the VerdictStore ABC):
 - `get_stuck_action_requests(threshold_seconds=60)` → `list[dict]` —
   action_request verdicts older than cutoff with no case referencing
   them via `underlying_verdict`.
-- `put_component_state` / `get_component_state` — JSON sub-fields
-  (hysteresis_state, dedup_cache) auto-serialized; empty dicts
-  preserved on roundtrip.
+- `put_component_state(component, state)` → `int` (stored bytes) /
+  `get_component_state(component)` → `dict | None`. The whole object
+  round-trips exactly; the read adds `component`. Until 4.0.x only
+  `last_cursor`, `hysteresis_state` and `dedup_cache` were kept and every
+  other key was dropped with a 200, so no worker module restored state
+  [opensrm-youu]. `InvalidComponentState` (`code`: `not_an_object`,
+  `reserved_key`, `not_json`) for a state that could not be returned as
+  sent; nothing is written.
+- `_migrate()` runs in `_init_schema` after the `CREATE TABLE IF NOT
+  EXISTS` script, which does not alter a table that exists. It adds
+  `component_state.state` to a database created by 4.0.x, inside a write
+  transaction so two processes opening one file do not both add it. This
+  is core's first in-place migration; add later ones there, and test each
+  against a database written by the release before it
+  (`tests/fixtures/make_released_db.py`).
 - `put_suppression(component, reason, suppressed_verdict_id, *,
   related_verdict_id=None, suppressed_at=None)` → `int` (row id);
   `query_suppressions(*, component=None, created_after=None,
