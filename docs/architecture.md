@@ -258,7 +258,13 @@ Core-specific methods (not on the VerdictStore ABC):
   other key was dropped with a 200, so no worker module restored state
   [opensrm-youu]. `InvalidComponentState` (`code`: `not_an_object`,
   `reserved_key`, `not_json`) for a state that could not be returned as
-  sent; nothing is written.
+  sent; nothing is written. A state may nest at most
+  `MAX_COMPONENT_STATE_DEPTH` (512) levels of objects and arrays. The check
+  walks with a list, so the interpreter's recursion limit, which differs
+  between Python versions, never decides what is accepted: before the limit
+  existed, 3.11 refused bodies that 3.12 stored, and stored one just under
+  its limit that every GET then failed to return. A structure that contains
+  itself (only a Python caller can build one) exceeds the limit too.
   The endpoint logs `component_state_stored` (`component`, `bytes`) at
   info for every stored PUT. Workers PUT once per module per cycle, so
   expect it at that rate: it is there to choose a size cap from

@@ -17,7 +17,7 @@ import structlog
 from httpx import ASGITransport, AsyncClient
 
 from nthlayer_core.server import app, set_store
-from nthlayer_core.store import InvalidComponentState, Store
+from nthlayer_core.store import MAX_COMPONENT_STATE_DEPTH, InvalidComponentState, Store
 
 
 @pytest.fixture
@@ -45,6 +45,49 @@ _NESTED = {
     "unicode": "naïve — 日本語 ✓",
     "deep": {"a": {"b": {"c": {"d": [[[1]]]}}}},
 }
+
+def _nested(depth: int, container: str) -> dict:
+    """A body `depth` levels deep: the top-level object, then objects (or
+    arrays inside it) down to a scalar."""
+    inner: object = 1
+    for _ in range(depth - 1):
+        inner = {"a": inner} if container == "object" else [inner]
+    return {"a": inner}
+
+
+def _nested_raw(depth: int, container: str) -> bytes:
+    """The JSON text of `_nested(depth, container)`, built as text."""
+    if container == "object":
+        return b'{"a": ' * depth + b"1" + b"}" * depth
+    return b'{"a": ' + b"[" * (depth - 1) + b"1" + b"]" * (depth - 1) + b"}"
+
+
+def test_the_raw_builder_matches_the_nested_one():
+    for container in ("object", "array"):
+        for depth in (1, 2, 7):
+            assert json.loads(_nested_raw(depth, container)) == _nested(depth, container)
+
+
+def _depth(value: object) -> int:
+    """Levels of objects and arrays, counted independently of the store."""
+    depth, level = 0, [value]
+    while level:
+        depth += 1
+        nxt = []
+        for item in level:
+            if isinstance(item, dict):
+                nxt.extend(v for v in item.values() if isinstance(v, (dict, list)))
+            elif isinstance(item, list):
+                nxt.extend(v for v in item if isinstance(v, (dict, list)))
+        level = nxt
+    return depth
+
+
+def test_the_depth_limit_is_far_below_where_python_fails():
+    """Guards the limit's reason: every supported Python encodes and decodes
+    well past it (3.11 fails near 965)."""
+    assert MAX_COMPONENT_STATE_DEPTH <= 600
+
 
 _BODIES = [
     pytest.param(_NESTED, id="nested"),
@@ -74,10 +117,13 @@ class TestRoundTrip:
         store.put_component_state("mod", body)
         assert store.get_component_state("mod") == {**body, "component": "mod"}
 
-    async def test_a_deeply_nested_body_round_trips(self, client):
-        body: dict = {"leaf": 1}
-        for _ in range(200):
-            body = {"a": [body]}
+    @pytest.mark.parametrize("container", ["object", "array"])
+    async def test_a_body_nested_to_the_limit_round_trips(self, client, container):
+        """The limit is accepted and read back on every supported Python. It
+        was the interpreter's recursion limit before, which differed: 3.11
+        refused bodies 3.12 stored, and stored some it could not read."""
+        body = _nested(MAX_COMPONENT_STATE_DEPTH, container)
+        assert _depth(body) == MAX_COMPONENT_STATE_DEPTH
         assert (await client.put("/component-state/mod", json=body)).status_code == 200
         assert (await client.get("/component-state/mod")).json() == {**body, "component": "mod"}
 
@@ -179,6 +225,49 @@ class TestRefused:
         assert put.status_code == 200
         assert (await client.get("/component-state/mod")).json() == {
             "emoji": "\U0001f600", "component": "mod"}
+
+    @pytest.mark.parametrize("container", ["object", "array"])
+    @pytest.mark.parametrize("extra", [1, 500, 1000, 8000])
+    async def test_a_body_nested_past_the_limit(self, client, container, extra):
+        """Refused at one level over, and at the depths where 3.11 used to
+        store a state it then failed to read (about 965) or refused one
+        3.12 stored (1,000 to 8,000). Sent as bytes: on 3.11 the client's
+        own json.dumps cannot encode these depths."""
+        raw = _nested_raw(MAX_COMPONENT_STATE_DEPTH + extra, container)
+        error = await self._refused(
+            client, content=raw, headers={"content-type": "application/json"})
+        assert error["error"] == "invalid_json"
+
+    @pytest.mark.parametrize("container", ["object", "array"])
+    def test_one_level_over_is_refused_by_the_store(self, store, container):
+        """Below every Python's recursion limit, so only the set limit can
+        refuse it."""
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", _nested(MAX_COMPONENT_STATE_DEPTH + 1, container))
+        assert refused.value.code == "not_json"
+        assert str(MAX_COMPONENT_STATE_DEPTH) in str(refused.value)
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
+    @pytest.mark.parametrize("shape", ["dict", "list", "two-references", "through-a-tuple"])
+    def test_the_store_refuses_a_state_that_contains_itself(self, store, shape):
+        """Only a Python caller can build one. It must be refused, not walked
+        forever."""
+        state: dict = {"a": 1}
+        if shape == "dict":
+            state["self"] = state
+        elif shape == "list":
+            state["items"] = [1, state]
+        elif shape == "two-references":
+            state["x"] = state
+            state["y"] = state
+        else:
+            state["t"] = (state,)
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == "not_json"
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
 
     async def test_a_body_nested_beyond_what_can_be_parsed(self, client):
         raw = b'{"a": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"

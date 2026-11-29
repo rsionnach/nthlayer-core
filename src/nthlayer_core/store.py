@@ -42,6 +42,14 @@ class InvalidComponentState(ValueError):
 # GET /component-state adds this key to the stored body.
 COMPONENT_STATE_RESERVED_KEY = "component"
 
+# How deeply a component state may nest (objects and arrays, the top-level
+# object being level 1). Without a set limit the interpreter's recursion
+# limit decided: on Python 3.11 a body about 1,000 levels deep was refused
+# while 3.12 accepted 8,000, and one just under 3.11's limit was stored but
+# could not be read back. 512 is far below where any supported Python
+# fails to encode or decode, and far above any worker's state.
+MAX_COMPONENT_STATE_DEPTH = 512
+
 _SCHEMA = """
 -- Verdicts (v1.5: string IDs, JSON content)
 CREATE TABLE IF NOT EXISTS verdicts (
@@ -847,9 +855,11 @@ class Store(VerdictStore):
         The whole object is kept, whatever its keys (opensrm-youu: only three
         named keys used to be). Raises InvalidComponentState for a state that
         could not be handed back as sent: not an object, carrying the
-        ``component`` key that the read adds, or not expressible as JSON
-        (NaN, Infinity, a non-string key, a value JSON has no form for, text
-        that is not valid Unicode such as a lone surrogate).
+        ``component`` key that the read adds, nested deeper than
+        MAX_COMPONENT_STATE_DEPTH, or not expressible as JSON (NaN,
+        Infinity, a non-string key, a value JSON has no form for, text that
+        is not valid Unicode such as a lone surrogate). A non-string key is
+        refused because json.dumps would write the key 1 as "1".
         """
         if not isinstance(state, dict):
             raise InvalidComponentState(
@@ -862,7 +872,9 @@ class Store(VerdictStore):
                 f"component state must not have a top-level "
                 f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
             )
-        keys_are_strings = _all_keys_are_strings(state)
+        problem = _state_problem(state)
+        if problem is not None:
+            raise InvalidComponentState("not_json", problem)
         try:
             # Text is stored as UTF-8, not \u-escaped: a lone surrogate
             # (which a response could not carry either) fails here, as a
@@ -874,12 +886,11 @@ class Store(VerdictStore):
                 "not_json", f"component state is not expressible as JSON: {exc}"
             ) from exc
         except RecursionError as exc:
+            # Not reachable within MAX_COMPONENT_STATE_DEPTH; kept so a
+            # future encoder change cannot turn it into a 500.
             raise InvalidComponentState(
                 "not_json", "component state is nested too deeply to store"
             ) from exc
-        if not keys_are_strings:
-            # json.dumps writes the key 1 as "1": stored, but not as sent.
-            raise InvalidComponentState("not_json", "component state keys must be strings")
         with self.write_transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO component_state (component, state) VALUES (?, ?)",
@@ -1013,18 +1024,24 @@ class Store(VerdictStore):
             self._local.conn = None
 
 
-def _all_keys_are_strings(value: Any) -> bool:
-    """True when every object key, at any depth, is a string. Walks with a
-    list, not by recursion: how deep a state may nest is then set by the JSON
-    encoder alone, not by how many Python frames this walk would take (which
-    differs between Python versions)."""
-    pending = [value]
+def _state_problem(value: Any) -> str | None:
+    """Why a state could not be stored and read back, or None. Walks with a
+    list, not by recursion, and stops at MAX_COMPONENT_STATE_DEPTH, so
+    neither the walk nor the interpreter's recursion limit (which differs
+    between Python versions) decides what is accepted. A structure that
+    contains itself, which only a Python caller can build, is deeper than
+    any limit and is refused the same way."""
+    pending: list[tuple[Any, int]] = [(value, 1)]
     while pending:
-        item = pending.pop()
+        item, depth = pending.pop()
+        if not isinstance(item, (dict, list, tuple)):
+            continue
+        if depth > MAX_COMPONENT_STATE_DEPTH:
+            return f"component state is nested deeper than {MAX_COMPONENT_STATE_DEPTH} levels"
         if isinstance(item, dict):
             if not all(isinstance(key, str) for key in item):
-                return False
-            pending.extend(item.values())
-        elif isinstance(item, (list, tuple)):
-            pending.extend(item)
-    return True
+                return "component state keys must be strings"
+            pending.extend((child, depth + 1) for child in item.values())
+        else:
+            pending.extend((child, depth + 1) for child in item)
+    return None
