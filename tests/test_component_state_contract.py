@@ -203,6 +203,10 @@ class TestRefused:
         ({"component": "mod"}, "reserved_key"),
         ({"x": float("nan")}, "not_json"), ({"x": float("inf")}, "not_json"),
         ({"x": object()}, "not_json"), ({1: "int key"}, "not_json"),
+        # A non-string key at any depth, inside objects and inside lists.
+        ({"a": {1: "x"}}, "not_json"), ({"a": {"b": {"c": {2: "x"}}}}, "not_json"),
+        ({"a": [{1: "x"}]}, "not_json"), ({"a": [[{"b": [{None: 1}]}]]}, "not_json"),
+        ({"a": ({1: "x"},)}, "not_json"),
         ({"x": "\ud800"}, "not_json"), ({"\udfff": 1}, "not_json"),
     ])
     def test_the_store_refuses_them_too(self, store, state, code):
