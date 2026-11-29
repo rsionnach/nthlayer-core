@@ -317,6 +317,62 @@ class TestRefused:
         assert refused.value.code == "not_json"
         assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
 
+    @pytest.mark.parametrize("state", [
+        pytest.param({"a": 1, 2: "x"}, id="after-a-string-key"),
+        pytest.param({2: "x", "a": 1}, id="before-a-string-key"),
+        pytest.param({"a": 1, "b": 2, "c": 3, None: 4}, id="last-of-four"),
+        pytest.param({"a": {"b": 1, None: 2}}, id="nested-after-a-string-key"),
+        pytest.param({"a": [{"b": 1, "c": 2, 3.5: "x"}]}, id="in-a-list-after-string-keys"),
+    ])
+    def test_every_key_of_an_object_is_checked(self, store, state):
+        """One non-string key among string keys is enough. json.dumps would
+        write it as a string, so the state would come back different."""
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == "not_json"
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
+    @pytest.mark.parametrize("container", ["list", "object"])
+    @pytest.mark.parametrize("bad", ["too-deep-object", "too-deep-array", "non-string-key"])
+    def test_a_bad_branch_after_many_siblings(self, store, container, bad):
+        """The walk does not stop after the first few children: the bad
+        branch is the last of 25, among fine objects, arrays and scalars."""
+        branch = {
+            "too-deep-object": _nested(MAX_COMPONENT_STATE_DEPTH, "object"),
+            "too-deep-array": _nested(MAX_COMPONENT_STATE_DEPTH, "array"),
+            "non-string-key": {"inner": {1: "y"}},
+        }[bad]
+        fine = [child for i in range(8) for child in ([i], {"i": i}, i)]
+        children = [*fine, branch]
+        assert len(children) == 25
+        state = ({"k": children} if container == "list"
+                 else {f"k{i:02d}": child for i, child in enumerate(children)})
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == "not_json"
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
+    @pytest.mark.parametrize("order", ["shallow-first", "deep-first"])
+    def test_a_shared_object_is_counted_at_its_deepest_place(self, store, order):
+        """A Python caller can put one object in two places. Depth is where
+        it sits, not where it was first met: 401 levels from the top is fine,
+        the same object under 200 more levels is not. Both key orders, so
+        the walk meets the shallow place first in one of them."""
+        shared = _nested(400, "object")
+        wrapper: dict = shared
+        for _ in range(200):
+            wrapper = {"a": wrapper}
+        state = ({"shallow": shared, "deep": wrapper} if order == "shallow-first"
+                 else {"deep": wrapper, "shallow": shared})
+        assert _depth(state) == 1 + 200 + 400
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == "not_json"
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
     @pytest.mark.parametrize("bad", ["too-deep-object", "too-deep-array"])
     async def test_a_too_deep_branch_beside_plain_values_over_http(self, client, bad):
         container = "object" if bad == "too-deep-object" else "array"
