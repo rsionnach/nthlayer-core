@@ -266,6 +266,12 @@ Core-specific methods (not on the VerdictStore ABC):
   is core's first in-place migration; add later ones there, and test each
   against a database written by the release before it
   (`tests/fixtures/make_released_db.py`).
+  **Rolling back to 4.0.x** over a migrated database loses the stored
+  state without an error: 4.0.x reads a row written since as its three
+  columns, all null, beside the raw `state` string, and its next PUT for
+  that component replaces the row and clears `state`. The workers then
+  restore nothing, as they did before the fix. Nothing is corrupted, and
+  upgrading again resumes from whatever is stored then.
 - `put_suppression(component, reason, suppressed_verdict_id, *,
   related_verdict_id=None, suppressed_at=None)` → `int` (row id);
   `query_suppressions(*, component=None, created_after=None,

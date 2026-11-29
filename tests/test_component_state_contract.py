@@ -162,6 +162,24 @@ class TestRefused:
             client, content=raw, headers={"content-type": "application/json"})
         assert error["error"] == "invalid_json"
 
+    @pytest.mark.parametrize("raw", [
+        b'{"cursor": "\\ud800"}', b'{"a": ["ok", "x\\udfffy"]}', b'{"\\ud800": 1}',
+    ])
+    async def test_text_that_is_not_valid_unicode(self, client, raw):
+        """A lone surrogate parses, but no response could send it back: it
+        used to be stored with a 200 and then fail every GET with a 500."""
+        error = await self._refused(
+            client, content=raw, headers={"content-type": "application/json"})
+        assert error["error"] == "invalid_json"
+
+    async def test_a_surrogate_pair_is_ordinary_text(self, client):
+        raw = b'{"emoji": "\\ud83d\\ude00"}'
+        put = await client.put(
+            "/component-state/mod", content=raw, headers={"content-type": "application/json"})
+        assert put.status_code == 200
+        assert (await client.get("/component-state/mod")).json() == {
+            "emoji": "\U0001f600", "component": "mod"}
+
     async def test_a_body_nested_beyond_what_can_be_parsed(self, client):
         raw = b'{"a": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
         error = await self._refused(
@@ -185,6 +203,7 @@ class TestRefused:
         ({"component": "mod"}, "reserved_key"),
         ({"x": float("nan")}, "not_json"), ({"x": float("inf")}, "not_json"),
         ({"x": object()}, "not_json"), ({1: "int key"}, "not_json"),
+        ({"x": "\ud800"}, "not_json"), ({"\udfff": 1}, "not_json"),
     ])
     def test_the_store_refuses_them_too(self, store, state, code):
         store.put_component_state("mod", {"kept": True})

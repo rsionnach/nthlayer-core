@@ -848,7 +848,8 @@ class Store(VerdictStore):
         named keys used to be). Raises InvalidComponentState for a state that
         could not be handed back as sent: not an object, carrying the
         ``component`` key that the read adds, or not expressible as JSON
-        (NaN, Infinity, a non-string key, a value JSON has no form for).
+        (NaN, Infinity, a non-string key, a value JSON has no form for, text
+        that is not valid Unicode such as a lone surrogate).
         """
         if not isinstance(state, dict):
             raise InvalidComponentState(
@@ -863,7 +864,11 @@ class Store(VerdictStore):
             )
         try:
             keys_are_strings = _all_keys_are_strings(state)
-            encoded = json.dumps(state, allow_nan=False)
+            # Text is stored as UTF-8, not \u-escaped: a lone surrogate
+            # (which a response could not carry either) fails here, as a
+            # UnicodeEncodeError, which is a ValueError.
+            encoded = json.dumps(state, allow_nan=False, ensure_ascii=False)
+            stored_bytes = len(encoded.encode("utf-8"))
         except (TypeError, ValueError) as exc:
             raise InvalidComponentState(
                 "not_json", f"component state is not expressible as JSON: {exc}"
@@ -880,7 +885,7 @@ class Store(VerdictStore):
                 "INSERT OR REPLACE INTO component_state (component, state) VALUES (?, ?)",
                 (component, encoded),
             )
-        return len(encoded.encode("utf-8"))
+        return stored_bytes
 
     def get_component_state(self, component: str) -> dict[str, Any] | None:
         """A component's stored state plus ``component``, or None if it has
