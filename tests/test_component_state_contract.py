@@ -284,6 +284,39 @@ class TestRefused:
         assert refused.value.code == "not_json"
         assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
 
+    @pytest.mark.parametrize("where", [
+        "list-after-a-sibling-object", "list-after-a-sibling-list",
+        "list-between-containers", "object-after-a-sibling-object",
+        "object-after-a-sibling-list", "object-between-containers",
+        "third-of-three-nested-siblings",
+    ])
+    @pytest.mark.parametrize("bad", ["too-deep-object", "too-deep-array", "non-string-key"])
+    def test_the_walk_reaches_a_bad_branch_beside_other_containers(self, store, where, bad):
+        """Every child container is walked, not only the first at each
+        level: the offending branch comes after (or between) sibling objects
+        and arrays that are themselves fine."""
+        branch = {
+            "too-deep-object": _nested(MAX_COMPONENT_STATE_DEPTH, "object"),
+            "too-deep-array": _nested(MAX_COMPONENT_STATE_DEPTH, "array"),
+            "non-string-key": {"inner": {1: "y"}},
+        }[bad]
+        fine_object, fine_list = {"ok": 1, "deeper": {"still": [1]}}, [1, {"ok": True}, [2]]
+        state = {
+            "list-after-a-sibling-object": {"k": [fine_object, branch]},
+            "list-after-a-sibling-list": {"k": [fine_list, branch]},
+            "list-between-containers": {"k": [fine_object, branch, fine_list]},
+            "object-after-a-sibling-object": {"a": fine_object, "b": branch},
+            "object-after-a-sibling-list": {"a": fine_list, "b": branch},
+            "object-between-containers": {"a": fine_object, "b": branch, "c": fine_list},
+            "third-of-three-nested-siblings": {
+                "a": {"x": fine_object, "y": fine_list, "z": {"p": fine_list, "q": branch}}},
+        }[where]
+        store.put_component_state("mod", {"kept": True})
+        with pytest.raises(InvalidComponentState) as refused:
+            store.put_component_state("mod", state)
+        assert refused.value.code == "not_json"
+        assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
+
     @pytest.mark.parametrize("bad", ["too-deep-object", "too-deep-array"])
     async def test_a_too_deep_branch_beside_plain_values_over_http(self, client, bad):
         container = "object" if bad == "too-deep-object" else "array"
