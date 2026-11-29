@@ -439,6 +439,132 @@ class TestRefused:
         assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
 
 
+def _reference_problem(value: object) -> bool:
+    """True when a state breaks the contract: a non-string key anywhere, or
+    objects and arrays nested more than MAX_COMPONENT_STATE_DEPTH levels.
+    Written for these tests, independent of the store's walk: it goes level
+    by level, visiting each level's containers in order, where the store
+    walks depth-first from a stack. It only has to handle acyclic input."""
+    level, depth = [value], 0
+    while level:
+        containers = [item for item in level if isinstance(item, (dict, list))]
+        if not containers:
+            return False
+        depth += 1
+        if depth > MAX_COMPONENT_STATE_DEPTH:
+            return True
+        level = []
+        for item in containers:
+            if isinstance(item, dict):
+                if any(not isinstance(key, str) for key in item):
+                    return True
+                level.extend(item.values())
+            else:
+                level.extend(item)
+    return False
+
+
+# Too deep as an object or an array, and an object of five keys whose one
+# non-string key sits at each position in turn.
+_BAD_KINDS = ("too-deep-object", "too-deep-array", *(f"bad-key-at-{i}" for i in range(5)))
+assert len(_BAD_KINDS) == 7
+
+
+def _bad(kind: str) -> object:
+    """A branch that breaks the contract wherever it is placed below the
+    top-level object: the too-deep ones are themselves 512 levels deep."""
+    if kind == "too-deep-object":
+        return _nested(MAX_COMPONENT_STATE_DEPTH, "object")
+    if kind == "too-deep-array":
+        inner: object = 1
+        for _ in range(MAX_COMPONENT_STATE_DEPTH):
+            inner = [inner]
+        return inner
+    position = int(kind.removeprefix("bad-key-at-"))
+    keys: list[object] = ["a", "b", "c", "d"]
+    keys.insert(position, None)
+    return {key: i for i, key in enumerate(keys)}
+
+
+def _fine(i: int) -> object:
+    return ([i], {"i": i, "j": [i]}, i, "s", None)[i % 5]
+
+
+def _corpus() -> list[tuple[str, object, bool]]:
+    """(label, state, breaks the contract) for every placement of each of
+    _BAD_KINDS: the bad
+    branch at each index of a 25-child list and object at the top, and in
+    each slot of a tree of five children per container, three container
+    levels deep (objects and arrays alternating), at every level.
+    Plus the same shapes with no bad branch, which must be accepted."""
+    cases: list[tuple[str, object, bool]] = []
+    width = 25
+    for kind in _BAD_KINDS:
+        for index in range(width):
+            children = [_fine(i) for i in range(width)]
+            children[index] = _bad(kind)
+            cases.append((f"top-list[{index}]-{kind}", {"k": children}, True))
+            obj = {f"k{i:02d}": _fine(i) for i in range(width)}
+            obj[f"k{index:02d}"] = _bad(kind)
+            cases.append((f"top-object[{index}]-{kind}", obj, True))
+
+    def tree(path: tuple[int, ...], level: int, target: tuple[int, ...], kind: str) -> object:
+        if path == target:
+            return _bad(kind)
+        if level == 4:
+            return _fine(sum(path))
+        kids = [tree(path + (i,), level + 1, target, kind) for i in range(5)]
+        return {f"c{i}": kid for i, kid in enumerate(kids)} if level % 2 else kids
+
+    targets = [(a,) for a in range(5)] + [(a, b) for a in range(5) for b in range(5)] + \
+        [(a, b, c) for a in range(5) for b in range(5) for c in range(5)]
+    for kind in _BAD_KINDS:
+        for target in targets:
+            cases.append((f"tree{list(target)}-{kind}", {"root": tree((), 1, target, kind)}, True))
+    # (9,) names no slot, so this tree holds no bad branch.
+    cases.append(("tree-all-fine", {"root": tree((), 1, (9,), _BAD_KINDS[0])}, False))
+    cases.append(("top-list-all-fine", {"k": [_fine(i) for i in range(width)]}, False))
+    cases.append(("top-object-all-fine", {f"k{i:02d}": _fine(i) for i in range(width)}, False))
+    cases.append(("at-the-limit", _nested(MAX_COMPONENT_STATE_DEPTH, "object"), False))
+    cases.append(("at-the-limit-in-a-list", {"k": [1, _nested(MAX_COMPONENT_STATE_DEPTH - 2, "array")]}, False))
+    return cases
+
+
+def test_the_corpus_reaches_every_placement():
+    """Guards the corpus itself: it has the cases the loop below claims, and
+    the reference checker marks each as its label says."""
+    cases = _corpus()
+    assert len(cases) == 7 * 25 * 2 + 7 * (5 + 25 + 125) + 5
+    for label, state, breaks in cases:
+        assert _reference_problem(state) is breaks, label
+    # The fine cases are the last five; every other case holds a bad branch.
+    assert sum(breaks for _, _, breaks in cases) == 7 * 25 * 2 + 7 * (5 + 25 + 125)
+
+
+def test_the_store_agrees_with_the_reference_for_every_placement(tmp_path):
+    """Wherever in a state the bad branch sits (any index of a large list or
+    object, any container of a nested tree, first, middle or last), the store
+    refuses it exactly when the independent reference checker does, and
+    accepts and returns every state that keeps the contract."""
+    store = Store(tmp_path / "corpus.db")
+    disagreements = []
+    try:
+        for label, state, breaks in _corpus():
+            try:
+                store.put_component_state("mod", state)
+            except InvalidComponentState as refused:
+                if not breaks or refused.code != "not_json":
+                    disagreements.append((label, "refused", refused.code))
+                continue
+            if breaks:
+                disagreements.append((label, "stored", None))
+            elif store.get_component_state("mod") != {**state, "component": "mod"}:
+                disagreements.append((label, "stored-differently", None))
+    finally:
+        store.close()
+    assert disagreements == []
+
+
 class TestStoredSizeIsLogged:
     """No size cap yet: the size is logged so one can be chosen from data."""
 
