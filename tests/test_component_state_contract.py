@@ -522,6 +522,29 @@ def _corpus() -> list[tuple[str, object, bool]]:
         for target in targets:
             cases.append((f"tree{list(target)}-{kind}", {"root": tree((), 1, target, kind)}, True))
     # (9,) names no slot, so this tree holds no bad branch.
+    # The key check, closed the same way: one non-string key at every
+    # position of a 25-key object at the top, and an object holding one at
+    # every depth the limit allows, reached through objects or through arrays.
+    for index in range(width):
+        keys: list[object] = [f"k{i:02d}" for i in range(width - 1)]
+        keys.insert(index, None)
+        cases.append((f"top-key[{index}]", {key: i for i, key in enumerate(keys)}, True))
+    for depth in range(1, MAX_COMPONENT_STATE_DEPTH + 1):
+        for container in ("object", "array"):
+            if container == "array" and depth == 1:
+                continue    # the top level is always an object
+            # The object holding the bad key sits at exactly `depth`, so
+            # only the key, never the depth limit, makes the state bad.
+            inner: object = {"a": 1, None: 2, "b": 3}
+            if container == "object":
+                for _ in range(depth - 1):
+                    inner = {"a": inner}
+                state = inner
+            else:
+                for _ in range(depth - 2):
+                    inner = [inner]
+                state = {"k": inner}
+            cases.append((f"key-at-depth[{depth}]-via-{container}", state, True))
     cases.append(("tree-all-fine", {"root": tree((), 1, (9,), _BAD_KINDS[0])}, False))
     cases.append(("top-list-all-fine", {"k": [_fine(i) for i in range(width)]}, False))
     cases.append(("top-object-all-fine", {f"k{i:02d}": _fine(i) for i in range(width)}, False))
@@ -534,11 +557,19 @@ def test_the_corpus_reaches_every_placement():
     """Guards the corpus itself: it has the cases the loop below claims, and
     the reference checker marks each as its label says."""
     cases = _corpus()
-    assert len(cases) == 7 * 25 * 2 + 7 * (5 + 25 + 125) + 5
+    placements = 7 * 25 * 2 + 7 * (5 + 25 + 125)
+    key_cases = 25 + MAX_COMPONENT_STATE_DEPTH + (MAX_COMPONENT_STATE_DEPTH - 1)
+    assert len(cases) == placements + key_cases + 5
     for label, state, breaks in cases:
         assert _reference_problem(state) is breaks, label
+    # A bad key at the limit is bad for its key alone: the same state with
+    # that key made a string keeps the contract.
+    for label, state, _ in cases:
+        if label.startswith("key-at-depth[") and f"[{MAX_COMPONENT_STATE_DEPTH}]" in label:
+            fixed = json.loads(json.dumps(state))
+            assert _reference_problem(fixed) is False, label
     # The fine cases are the last five; every other case holds a bad branch.
-    assert sum(breaks for _, _, breaks in cases) == 7 * 25 * 2 + 7 * (5 + 25 + 125)
+    assert sum(breaks for _, _, breaks in cases) == placements + key_cases
 
 
 def test_the_store_agrees_with_the_reference_for_every_placement(tmp_path):
