@@ -66,7 +66,7 @@ Cases without an explicit `priority` are derived from `blast_radius` + `has_acti
 
 For step-by-step deployment, troubleshooting, and Litestream hardening, see [`docs/deploying.md`](docs/deploying.md).
 
-## Schema (v1.5.0)
+## Schema (v1.5.1)
 
 10 tables, string IDs, JSON TEXT content:
 
@@ -75,7 +75,7 @@ For step-by-step deployment, troubleshooting, and Litestream hardening, see [`do
 - `cases` — bench domain model with lease management
 - `change_freezes` — RBAC §7 freeze documents
 - `heartbeats` — component liveness (upsert per instance)
-- `component_state` — persistent worker state across restarts
+- `component_state` — persistent worker state across restarts: the whole JSON object a component PUTs, returned as sent
 - `suppressions` — suppression audit trail
 - `rekor_anchors` — empty in v1.5; populated in v2 (forward-compat)
 - `lineage` — pre-computed transitive closure for fast ancestor/descendant queries

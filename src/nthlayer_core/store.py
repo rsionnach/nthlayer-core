@@ -27,7 +27,28 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.5.0"
+SCHEMA_VERSION = "1.5.1"
+
+
+class InvalidComponentState(ValueError):
+    """A component state core cannot store and hand back as it was sent.
+    ``code`` says why: ``not_an_object``, ``reserved_key`` or ``not_json``."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+# GET /component-state adds this key to the stored body.
+COMPONENT_STATE_RESERVED_KEY = "component"
+
+# How deeply a component state may nest (objects and arrays, the top-level
+# object being level 1). Without a set limit the interpreter's recursion
+# limit decided: on Python 3.11 a body about 1,000 levels deep was refused
+# while 3.12 accepted 8,000, and one just under 3.11's limit was stored but
+# could not be read back. 512 is far below where any supported Python
+# fails to encode or decode, and far above any worker's state.
+MAX_COMPONENT_STATE_DEPTH = 512
 
 _SCHEMA = """
 -- Verdicts (v1.5: string IDs, JSON content)
@@ -97,12 +118,15 @@ CREATE TABLE IF NOT EXISTS heartbeats (
     PRIMARY KEY (component, instance_id)
 );
 
--- Component state (persistent across restarts)
+-- Component state (persistent across restarts). `state` is the whole body
+-- a component PUT, as JSON. The three columns before it are what core
+-- stored up to 4.0.x: read for rows not written since, never written now.
 CREATE TABLE IF NOT EXISTS component_state (
     component TEXT PRIMARY KEY,
     last_cursor TEXT,
     hysteresis_state TEXT,
-    dedup_cache TEXT
+    dedup_cache TEXT,
+    state TEXT
 );
 
 -- Suppression audit trail (CRUD deferred to P2-B.1; table created for forward compat)
@@ -175,10 +199,23 @@ class Store(VerdictStore):
     def _init_schema(self) -> None:
         conn = self._get_conn()
         conn.executescript(_SCHEMA)
+        self._migrate()
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
             ("schema_version", SCHEMA_VERSION),
         )
+
+    def _migrate(self) -> None:
+        """Bring a database created by an earlier release up to _SCHEMA.
+        `CREATE TABLE IF NOT EXISTS` leaves an existing table as it is, so a
+        column added since has to be added here."""
+        # 1.5.0 -> 1.5.1 (opensrm-youu): component_state.state. Checked
+        # inside the write transaction, so two processes opening one
+        # database do not both add it.
+        with self.write_transaction() as conn:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(component_state)")}
+            if "state" not in columns:
+                conn.execute("ALTER TABLE component_state ADD COLUMN state TEXT")
 
     @contextmanager
     def write_transaction(self):
@@ -811,32 +848,77 @@ class Store(VerdictStore):
 
     # -- Component state operations --
 
-    def put_component_state(self, component: str, state: dict[str, Any]) -> None:
+    def put_component_state(self, component: str, state: dict[str, Any]) -> int:
+        """Store a component's state, replacing what it stored before, and
+        return the stored size in bytes.
+
+        The whole object is kept, whatever its keys (opensrm-youu: only three
+        named keys used to be). Raises InvalidComponentState for a state that
+        could not be handed back as sent: not an object, carrying the
+        ``component`` key that the read adds, nested deeper than
+        MAX_COMPONENT_STATE_DEPTH, or not expressible as JSON (NaN,
+        Infinity, a non-string key, a value JSON has no form for, text that
+        is not valid Unicode such as a lone surrogate). A non-string key is
+        refused because json.dumps would write the key 1 as "1".
+        """
+        if not isinstance(state, dict):
+            raise InvalidComponentState(
+                "not_an_object",
+                f"component state must be a JSON object, got {type(state).__name__}",
+            )
+        if COMPONENT_STATE_RESERVED_KEY in state:
+            raise InvalidComponentState(
+                "reserved_key",
+                f"component state must not have a top-level "
+                f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
+            )
+        problem = _state_problem(state)
+        if problem is not None:
+            raise InvalidComponentState("not_json", problem)
+        try:
+            # Text is stored as UTF-8, not \u-escaped: a lone surrogate
+            # (which a response could not carry either) fails here, as a
+            # UnicodeEncodeError, which is a ValueError.
+            encoded = json.dumps(state, allow_nan=False, ensure_ascii=False)
+            stored_bytes = len(encoded.encode("utf-8"))
+        except (TypeError, ValueError) as exc:
+            raise InvalidComponentState(
+                "not_json", f"component state is not expressible as JSON: {exc}"
+            ) from exc
+        except RecursionError as exc:
+            # Not reachable within MAX_COMPONENT_STATE_DEPTH; kept so a
+            # future encoder change cannot turn it into a 500.
+            raise InvalidComponentState(
+                "not_json", "component state is nested too deeply to store"
+            ) from exc
         with self.write_transaction() as conn:
             conn.execute(
-                """INSERT OR REPLACE INTO component_state (component, last_cursor, hysteresis_state, dedup_cache)
-                   VALUES (?, ?, ?, ?)""",
-                (
-                    component,
-                    state.get("last_cursor"),
-                    json.dumps(state.get("hysteresis_state")) if state.get("hysteresis_state") is not None else None,
-                    json.dumps(state.get("dedup_cache")) if state.get("dedup_cache") is not None else None,
-                ),
+                "INSERT OR REPLACE INTO component_state (component, state) VALUES (?, ?)",
+                (component, encoded),
             )
+        return stored_bytes
 
     def get_component_state(self, component: str) -> dict[str, Any] | None:
+        """A component's stored state plus ``component``, or None if it has
+        stored none. A row written before core kept the whole body has no
+        ``state``: it reads as it did then, as its three named columns."""
         conn = self._get_conn()
         row = conn.execute(
             "SELECT * FROM component_state WHERE component = ?", (component,)
         ).fetchone()
         if row is None:
             return None
-        result = dict(row)
-        if result.get("hysteresis_state"):
-            result["hysteresis_state"] = json.loads(result["hysteresis_state"])
-        if result.get("dedup_cache"):
-            result["dedup_cache"] = json.loads(result["dedup_cache"])
-        return result
+        if row["state"] is not None:
+            return {**json.loads(row["state"]), COMPONENT_STATE_RESERVED_KEY: row["component"]}
+        legacy = {
+            key: row[key]
+            for key in (COMPONENT_STATE_RESERVED_KEY, "last_cursor", "hysteresis_state", "dedup_cache")
+        }
+        if legacy["hysteresis_state"]:
+            legacy["hysteresis_state"] = json.loads(legacy["hysteresis_state"])
+        if legacy["dedup_cache"]:
+            legacy["dedup_cache"] = json.loads(legacy["dedup_cache"])
+        return legacy
 
     # -- Retention maintenance --
 
@@ -940,3 +1022,26 @@ class Store(VerdictStore):
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+def _state_problem(value: Any) -> str | None:
+    """Why a state could not be stored and read back, or None. Walks with a
+    list, not by recursion, and stops at MAX_COMPONENT_STATE_DEPTH, so
+    neither the walk nor the interpreter's recursion limit (which differs
+    between Python versions) decides what is accepted. A structure that
+    contains itself, which only a Python caller can build, is deeper than
+    any limit and is refused the same way."""
+    pending: list[tuple[Any, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if not isinstance(item, (dict, list, tuple)):
+            continue
+        if depth > MAX_COMPONENT_STATE_DEPTH:
+            return f"component state is nested deeper than {MAX_COMPONENT_STATE_DEPTH} levels"
+        if isinstance(item, dict):
+            if not all(isinstance(key, str) for key in item):
+                return "component state keys must be strings"
+            pending.extend((child, depth + 1) for child in item.values())
+        else:
+            pending.extend((child, depth + 1) for child in item)
+    return None

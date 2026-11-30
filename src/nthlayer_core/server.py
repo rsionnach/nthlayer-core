@@ -25,7 +25,7 @@ from nthlayer_common.overrides import (
     apply_override_to_verdict,
 )
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
-from nthlayer_core.store import Store
+from nthlayer_core.store import COMPONENT_STATE_RESERVED_KEY, InvalidComponentState, Store
 
 logger = structlog.get_logger()
 
@@ -879,9 +879,14 @@ async def get_suppressions(request: Request) -> JSONResponse:
 
 
 async def put_component_state(request: Request) -> JSONResponse:
-    """Save component processing state (cursor, hysteresis, dedup cache).
+    """Save a component's processing state: the whole JSON object, as sent.
 
-    Workers persist state after each cycle for crash recovery.
+    Workers persist state after each cycle for crash recovery. A body that
+    could not be returned as sent is refused with 422 and the state stored
+    before it stays: one that is not an object, has a top-level
+    ``component`` key (GET adds it), nests objects and arrays more than
+    MAX_COMPONENT_STATE_DEPTH (512) levels, holds NaN or Infinity, or holds
+    text that is not valid Unicode (a lone surrogate).
     """
     component = request.path_params["component"]
     body, err = await _parse_json_body(request)
@@ -889,7 +894,20 @@ async def put_component_state(request: Request) -> JSONResponse:
         return err
 
     store = _get_store()
-    store.put_component_state(component, body)
+    try:
+        stored_bytes = store.put_component_state(component, body)
+    except InvalidComponentState as exc:
+        if exc.code == "reserved_key":
+            return JSONResponse(
+                {"error": "reserved_key",
+                 "detail": {"key": COMPONENT_STATE_RESERVED_KEY, "message": str(exc)}},
+                status_code=422,
+            )
+        return JSONResponse(
+            {"error": "invalid_json", "detail": {"message": str(exc)}}, status_code=422
+        )
+    # No size cap (opensrm-youu): the size is logged so one can be chosen.
+    logger.info("component_state_stored", component=component, bytes=stored_bytes)
     return JSONResponse({"ok": True, "component": component}, status_code=200)
 
 
