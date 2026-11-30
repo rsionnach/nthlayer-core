@@ -129,7 +129,7 @@ Uses a lookup dict, not regex.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save a component's processing state; workers call after each cycle for crash recovery. The whole JSON object is stored, whatever its keys, replacing the previous one. 422 `invalid_json` for a body that is not an object, nests objects and arrays more than 512 levels, or holds NaN/Infinity; 422 `reserved_key` for a top-level `component` key (GET adds it). A refused PUT leaves the stored state as it was. Each stored PUT logs `component_state_stored` with `component` and `bytes`; there is no size cap. |
+| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save a component's processing state; workers call after each cycle for crash recovery. The whole JSON object is stored, whatever its keys, replacing the previous one. 422 `invalid_json` for a body that is not an object, nests objects and arrays more than 512 levels, holds NaN/Infinity, or holds text that is not valid Unicode (a lone surrogate); 422 `reserved_key` for a top-level `component` key (GET adds it). A refused PUT leaves the stored state as it was. Each stored PUT logs `component_state_stored` with `component` and `bytes`; there is no size cap. |
 | `GET` | `/component-state/{component}` | 200 the stored object plus `component` \| 404 not_found — workers restore on startup to resume from last checkpoint. A row written by 4.0.x or earlier and not since reads as `{component, last_cursor, hysteresis_state, dedup_cache}`. |
 
 ### Suppressions

@@ -611,8 +611,9 @@ PATHS: dict[str, dict] = {
                 "before, and GET returns it as sent. A body that is not an "
                 "object, that has a top-level ``component`` key (GET adds "
                 "that key), that nests objects and arrays more than 512 "
-                "levels deep, or that holds NaN or Infinity is refused with "
-                "422, and the previously stored state stays."
+                "levels deep, that holds NaN or Infinity, or that holds text "
+                "which is not valid Unicode (a lone surrogate) is refused "
+                "with 422, and the previously stored state stays."
             ),
             "operationId": "putComponentState",
             "tags": ["component-state"],
@@ -656,7 +657,8 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "The body cannot be stored and returned as sent: "
                         "``invalid_json`` (not JSON, not an object, nested "
-                        "more than 512 levels, or holding NaN or Infinity) or "
+                        "more than 512 levels, holding NaN or Infinity, or "
+                        "holding text that is not valid Unicode) or "
                         "``reserved_key`` (a top-level "
                         "``component`` key). Nothing is written."
                     ),

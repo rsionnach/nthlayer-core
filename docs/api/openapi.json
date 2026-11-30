@@ -1941,7 +1941,7 @@
     "/component-state/{component}": {
       "put": {
         "summary": "Persist component state",
-        "description": "Workers PUT a JSON object after each cycle so they can resume after a crash. The object's shape is the worker's: core stores all of it, replacing what the component stored before, and GET returns it as sent. A body that is not an object, that has a top-level ``component`` key (GET adds that key), that nests objects and arrays more than 512 levels deep, or that holds NaN or Infinity is refused with 422, and the previously stored state stays.",
+        "description": "Workers PUT a JSON object after each cycle so they can resume after a crash. The object's shape is the worker's: core stores all of it, replacing what the component stored before, and GET returns it as sent. A body that is not an object, that has a top-level ``component`` key (GET adds that key), that nests objects and arrays more than 512 levels deep, that holds NaN or Infinity, or that holds text which is not valid Unicode (a lone surrogate) is refused with 422, and the previously stored state stays.",
         "operationId": "putComponentState",
         "tags": [
           "component-state"
@@ -1992,7 +1992,7 @@
             }
           },
           "422": {
-            "description": "The body cannot be stored and returned as sent: ``invalid_json`` (not JSON, not an object, nested more than 512 levels, or holding NaN or Infinity) or ``reserved_key`` (a top-level ``component`` key). Nothing is written.",
+            "description": "The body cannot be stored and returned as sent: ``invalid_json`` (not JSON, not an object, nested more than 512 levels, holding NaN or Infinity, or holding text that is not valid Unicode) or ``reserved_key`` (a top-level ``component`` key). Nothing is written.",
             "content": {
               "application/json": {
                 "schema": {

@@ -885,7 +885,8 @@ async def put_component_state(request: Request) -> JSONResponse:
     could not be returned as sent is refused with 422 and the state stored
     before it stays: one that is not an object, has a top-level
     ``component`` key (GET adds it), nests objects and arrays more than
-    MAX_COMPONENT_STATE_DEPTH (512) levels, or holds NaN or Infinity.
+    MAX_COMPONENT_STATE_DEPTH (512) levels, holds NaN or Infinity, or holds
+    text that is not valid Unicode (a lone surrogate).
     """
     component = request.path_params["component"]
     body, err = await _parse_json_body(request)
