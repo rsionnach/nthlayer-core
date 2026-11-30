@@ -6,6 +6,15 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.0.13](https://github.com/rsionnach/nthlayer-core/compare/v4.0.12...v4.0.13) (2026-11-30)
+
+
+### Bug Fixes
+
+* a state nested too deeply is refused, not a 500 (opensrm-youu) ([8db9da3](https://github.com/rsionnach/nthlayer-core/commit/8db9da3a0d900d25e8b398f00323c098fff0c0f3))
+* component state is stored whole, as sent (opensrm-youu) ([aa33307](https://github.com/rsionnach/nthlayer-core/commit/aa33307f2381619a162f35d3d10d0850008e4d7c))
+* the key check walks without recursion (opensrm-youu) ([5c8f26d](https://github.com/rsionnach/nthlayer-core/commit/5c8f26d1e5b594fdb957ac642488e9c08f7b48ab))
+
 ## [4.0.12](https://github.com/rsionnach/nthlayer-core/compare/v4.0.11...v4.0.12) (2026-11-04)
 
 
