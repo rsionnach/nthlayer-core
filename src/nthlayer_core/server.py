@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 import uvicorn
 
+from nthlayer_common.api_client import VERDICT_ORDER_HEADER, VERDICT_ORDERS
 from nthlayer_common.overrides import (
     OverrideEvent,
     OverridePrivacyConfig,
@@ -301,14 +302,27 @@ async def get_verdicts(request: Request) -> JSONResponse:
     limit, err = _parse_int_param(params, "limit", 100, max_value=LIMIT_CAP)
     if err:
         return err
+    # [opensrm-6imd] order=asc|desc, default desc. Every 200 echoes the order
+    # applied in X-Verdict-Order: common's client refuses a page without it,
+    # so a core older than the parameter is never read as ascending.
+    order = params.get("order", "desc")
+    if order not in VERDICT_ORDERS:
+        return JSONResponse(
+            {
+                "error": "invalid_parameter",
+                "detail": {"param": "order", "message": f"must be one of {sorted(VERDICT_ORDERS)}"},
+            },
+            status_code=422,
+        )
     results = store.query_verdicts(
         service=params.get("service"),
         verdict_type=params.get("type"),
         created_after=params.get("created_after"),
         created_before=params.get("created_before"),
         limit=limit,
+        order=order,
     )
-    return JSONResponse(results)
+    return JSONResponse(results, headers={VERDICT_ORDER_HEADER: order})
 
 
 async def get_verdict(request: Request) -> JSONResponse:

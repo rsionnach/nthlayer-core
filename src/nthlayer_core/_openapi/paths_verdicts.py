@@ -129,7 +129,8 @@ PATHS: dict[str, dict] = {
             "description": (
                 "Returns an array of verdict records matching the supplied "
                 "filters. All filters are optional; with no filters the "
-                "store returns the most recent ``limit`` verdicts. Time "
+                "store returns the most recent ``limit`` verdicts "
+                "(``order=asc`` returns the oldest). Time "
                 "filters use ISO-8601 timestamps."
             ),
             "operationId": "getVerdicts",
@@ -181,10 +182,34 @@ PATHS: dict[str, dict] = {
                         "``created_after`` for more."
                     ),
                 },
+                {
+                    "name": "order",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "string", "enum": ["asc", "desc"], "default": "desc"},
+                    "description": (
+                        "Sort by ``created_at`` then ``id``: ``desc`` "
+                        "(newest first, the default) or ``asc`` (oldest "
+                        "first, so ``limit`` keeps the oldest of the "
+                        "window) [opensrm-6imd]."
+                    ),
+                },
             ],
             "responses": {
                 "200": {
                     "description": "Array of verdict records (possibly empty).",
+                    "headers": {
+                        "X-Verdict-Order": {
+                            "description": (
+                                "The order applied, ``asc`` or ``desc``; sent "
+                                "on every 200, the default included. A client "
+                                "that asked for an order and finds this "
+                                "missing or different is talking to a core "
+                                "that ignored it."
+                            ),
+                            "schema": {"type": "string", "enum": ["asc", "desc"]},
+                        },
+                    },
                     "content": {
                         "application/json": {
                             "schema": {
@@ -197,7 +222,8 @@ PATHS: dict[str, dict] = {
                 "422": {
                     "description": (
                         "``invalid_parameter`` — query parameter rejected "
-                        "(e.g. non-integer or negative ``limit``)."
+                        "(e.g. non-integer or negative ``limit``, or an "
+                        "``order`` other than ``asc``/``desc``)."
                     ),
                     "content": {
                         "application/json": {

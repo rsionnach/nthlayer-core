@@ -50,6 +50,10 @@ COMPONENT_STATE_RESERVED_KEY = "component"
 # fails to encode or decode, and far above any worker's state.
 MAX_COMPONENT_STATE_DEPTH = 512
 
+# query_verdicts' order -> SQL direction [opensrm-6imd]. The SQL keyword
+# comes from this fixed map, never from caller input.
+_ORDER_SQL = {"asc": "ASC", "desc": "DESC"}
+
 _SCHEMA = """
 -- Verdicts (v1.5: string IDs, JSON content)
 CREATE TABLE IF NOT EXISTS verdicts (
@@ -473,7 +477,17 @@ class Store(VerdictStore):
         created_after: str | None = None,
         created_before: str | None = None,
         limit: int = 100,
+        order: str = "desc",
     ) -> list[dict[str, Any]]:
+        """Verdicts matching the filters, ``order`` by created_at then id.
+
+        ``order`` is ``"asc"`` (oldest first) or ``"desc"`` (newest first,
+        the default) [opensrm-6imd]; anything else raises ValueError. The id
+        tiebreak makes a page boundary deterministic when timestamps collide.
+        """
+        direction = _ORDER_SQL.get(order) if isinstance(order, str) else None
+        if direction is None:
+            raise ValueError(f"order must be one of {sorted(_ORDER_SQL)}, got {order!r}")
         conn = self._get_conn()
         clauses: list[str] = []
         params: list[Any] = []
@@ -492,7 +506,10 @@ class Store(VerdictStore):
             params.append(self._normalise_timestamp(created_before))
 
         where = " AND ".join(clauses) if clauses else "1=1"
-        sql = f"SELECT content FROM verdicts WHERE {where} ORDER BY created_at DESC LIMIT ?"
+        sql = (
+            f"SELECT content FROM verdicts WHERE {where} "
+            f"ORDER BY created_at {direction}, id {direction} LIMIT ?"
+        )
         params.append(limit)
 
         rows = conn.execute(sql, params).fetchall()

@@ -230,7 +230,12 @@ Core-specific methods (not on the VerdictStore ABC):
   index.
 - `get_verdict(id)` → `dict | None`.
 - `query_verdicts(*, service, verdict_type, created_after,
-  created_before, limit=100)` → `list[dict]`.
+  created_before, limit=100, order="desc")` → `list[dict]` — ordered by
+  `created_at` then `id`, newest first unless `order="asc"`; any other
+  `order` raises `ValueError` [opensrm-6imd]. `GET /verdicts` takes the
+  same `order` (422 `invalid_parameter` otherwise) and echoes the order
+  applied in `X-Verdict-Order` on every 200, so common's client can tell
+  a core that ignored the parameter.
 - `ancestors_of(verdict_id, max_hops=None)` → `list[dict]` — ordered
   by hop distance.
 - `descendants_of(verdict_id)` → `list[dict]`.

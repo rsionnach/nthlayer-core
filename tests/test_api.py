@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from nthlayer_common.api_client import VERDICT_ORDER_HEADER, CoreAPIClient
+
 from nthlayer_core.server import app, set_store
 from nthlayer_core.store import Store
 
@@ -194,6 +196,58 @@ class TestGetVerdicts:
     async def test_negative_limit_returns_422(self, client):
         r = await client.get("/verdicts", params={"limit": "-1"})
         assert r.status_code == 422
+
+    async def _post_ordered(self, client):
+        await client.post("/verdicts", json=_verdict("ord-b", created_at="2026-06-01T00:00:00+00:00"))
+        await client.post("/verdicts", json=_verdict("ord-c", created_at="2026-06-01T00:00:00+00:00"))
+        await client.post("/verdicts", json=_verdict("ord-a", created_at="2026-01-01T00:00:00+00:00"))
+
+    @pytest.mark.asyncio
+    async def test_default_order_is_desc_and_echoed(self, client):
+        """[opensrm-6imd] Every 200 names the order applied, the default too."""
+        await self._post_ordered(client)
+        r = await client.get("/verdicts")
+        assert r.status_code == 200
+        assert r.headers[VERDICT_ORDER_HEADER] == "desc"
+        assert [v["id"] for v in r.json()] == ["ord-c", "ord-b", "ord-a"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("order", "ids"),
+        [("asc", ["ord-a", "ord-b", "ord-c"]), ("desc", ["ord-c", "ord-b", "ord-a"])],
+    )
+    async def test_order_applied_and_echoed(self, client, order, ids):
+        await self._post_ordered(client)
+        r = await client.get("/verdicts", params={"order": order})
+        assert r.status_code == 200
+        assert r.headers[VERDICT_ORDER_HEADER] == order
+        assert [v["id"] for v in r.json()] == ids
+
+    @pytest.mark.asyncio
+    async def test_order_asc_with_limit_returns_oldest(self, client):
+        await self._post_ordered(client)
+        r = await client.get("/verdicts", params={"order": "asc", "limit": "1"})
+        assert [v["id"] for v in r.json()] == ["ord-a"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", ["ASC", "ascending", "", "up"])
+    async def test_bad_order_returns_422(self, client, bad):
+        """Rob 2026-12-07: core's invalid_parameter convention (422), not 400."""
+        r = await client.get("/verdicts", params={"order": bad})
+        assert r.status_code == 422
+        assert r.json()["error"] == "invalid_parameter"
+        assert r.json()["detail"]["param"] == "order"
+        assert VERDICT_ORDER_HEADER not in r.headers
+
+    @pytest.mark.asyncio
+    async def test_common_client_reads_core_ascending(self, client):
+        """The seam: common's get_verdicts(order='asc') accepts this core's echo."""
+        await self._post_ordered(client)
+        api = CoreAPIClient("http://test")
+        api._client = client  # lazily created; inject the in-process ASGI client
+        result = await api.get_verdicts(order="asc")
+        assert result.ok is True, result.error
+        assert [v["id"] for v in result.data] == ["ord-a", "ord-b", "ord-c"]
 
     @pytest.mark.asyncio
     async def test_time_range_filter_with_timezone_offset(self, client):

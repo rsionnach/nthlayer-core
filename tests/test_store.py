@@ -110,6 +110,35 @@ class TestVerdicts:
         assert len(results) == 1
         assert results[0]["id"] == "v-mid"
 
+    def _put_ordered(self, store):
+        """Three verdicts, two sharing a created_at so the id tiebreak decides."""
+        store.put_verdict(self._make_verdict(id="v-b", created_at="2026-06-01T00:00:00Z"))
+        store.put_verdict(self._make_verdict(id="v-c", created_at="2026-06-01T00:00:00Z"))
+        store.put_verdict(self._make_verdict(id="v-a", created_at="2026-01-01T00:00:00Z"))
+
+    def test_query_default_order_is_newest_first(self, store):
+        """[opensrm-6imd] Default unchanged: newest first, ties by id descending."""
+        self._put_ordered(store)
+        assert [r["id"] for r in store.query_verdicts()] == ["v-c", "v-b", "v-a"]
+
+    def test_query_order_desc(self, store):
+        self._put_ordered(store)
+        assert [r["id"] for r in store.query_verdicts(order="desc")] == ["v-c", "v-b", "v-a"]
+
+    def test_query_order_asc_oldest_first_ties_by_id(self, store):
+        self._put_ordered(store)
+        assert [r["id"] for r in store.query_verdicts(order="asc")] == ["v-a", "v-b", "v-c"]
+
+    def test_query_order_asc_limit_takes_the_oldest(self, store):
+        """The point of the bead: a window larger than limit yields its oldest rows."""
+        self._put_ordered(store)
+        assert [r["id"] for r in store.query_verdicts(order="asc", limit=2)] == ["v-a", "v-b"]
+
+    @pytest.mark.parametrize("bad", ["ASC", "ascending", "", "1; DROP TABLE verdicts", None])
+    def test_query_bad_order_raises(self, store, bad):
+        with pytest.raises(ValueError):
+            store.query_verdicts(order=bad)
+
     def test_verdict_immutability(self, store):
         """Verdicts are immutable — duplicate ID raises IntegrityError."""
         v = self._make_verdict(id="vrd-immutable")
