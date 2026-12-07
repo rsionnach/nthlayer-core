@@ -134,7 +134,7 @@ class TestVerdicts:
         self._put_ordered(store)
         assert [r["id"] for r in store.query_verdicts(order="asc", limit=2)] == ["v-a", "v-b"]
 
-    @pytest.mark.parametrize("bad", ["ASC", "ascending", "", "1; DROP TABLE verdicts", None])
+    @pytest.mark.parametrize("bad", ["ASC", "ascending", "", "1; DROP TABLE verdicts", None, ["asc"], {}])
     def test_query_bad_order_raises(self, store, bad):
         with pytest.raises(ValueError):
             store.query_verdicts(order=bad)
