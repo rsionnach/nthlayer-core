@@ -26,7 +26,9 @@ dependencies = [
     # every nthlayer-common minor release: the floor guard fails until you do.
     # History: raised to 5.3.1 (opensrm-dww5, a patch) because its opensrm/v1
     # rejection names a command that runs in a co-install.
-    "nthlayer-common>=5.13.2,<6.0.0",
+    # 5.16.0 (opensrm-6imd): server.py imports VERDICT_ORDER_HEADER and
+    # VERDICT_ORDERS, the GET /verdicts order echo contract, from common.
+    "nthlayer-common>=5.16.0,<6.0.0",
     "starlette>=0.40",
     "uvicorn>=0.30",
     "httpx>=0.27",
