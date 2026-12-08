@@ -9,9 +9,7 @@ nthlayer-core serve --host 0.0.0.0 --port 8000
 
 The console script was `nthlayer` before 4.0.0; it was renamed to `nthlayer-core` because nthlayer-generate owns `nthlayer` (opensrm-dww5).
 
-**Upgrading from 3.x:** if nthlayer-generate is installed in the same environment, reinstall it after upgrading core, because the 3.x core package owned the `nthlayer` script file and the upgrade removes it: `pip install --force-reinstall --no-deps nthlayer-generate` (or `uv pip install --reinstall-package nthlayer-generate nthlayer-generate`).
-
-**Update your entrypoints.** 4.0.0 ships no `nthlayer` compatibility shim, so any systemd unit (`ExecStart`), Dockerfile (`CMD`/`ENTRYPOINT`), Kubernetes manifest (`command`/`args`) or process supervisor that still runs `nthlayer serve` will no longer start core after the upgrade. Change it to `nthlayer-core serve`; the flags are unchanged.
+**Upgrading from 3.x:** 4.0.0 ships no `nthlayer` compatibility shim, so update any systemd unit (`ExecStart`), Dockerfile (`CMD`/`ENTRYPOINT`), Kubernetes manifest (`command`/`args`) or process supervisor that still runs `nthlayer serve` to run `nthlayer-core serve` (the flags are unchanged); otherwise core will not start after the upgrade. Also, if nthlayer-generate is installed in the same environment, reinstall it after upgrading core, because the 3.x core package owned the `nthlayer` script file and the upgrade removes it: `pip install --force-reinstall --no-deps nthlayer-generate` (or `uv pip install --reinstall-package nthlayer-generate nthlayer-generate`).
 
 ## What it is
 
