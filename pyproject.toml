@@ -28,6 +28,8 @@ dependencies = [
     # rejection names a command that runs in a co-install.
     # 5.16.0 (opensrm-6imd): server.py imports VERDICT_ORDER_HEADER and
     # VERDICT_ORDERS, the GET /verdicts order echo contract, from common.
+    # 5.17.0 (opensrm-gz58): the installed sibling when store.py began
+    # reading Relation and RELATION_KINDS_RETAINING_TARGET (rule 10).
     "nthlayer-common>=5.17.0,<6.0.0",
     "starlette>=0.40",
     "uvicorn>=0.30",

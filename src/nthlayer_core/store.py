@@ -1066,6 +1066,10 @@ class Store(VerdictStore):
           target (common's RELATION_KINDS_RETAINING_TARGET: outcome_of,
           reverses, annotates, cause). evidence and trigger do not;
         - a case that references it.
+        A relation retains one hop, from a younger holder: an old holder kept
+        alive by a case or by its own child does not keep its target, so a
+        surviving verdict may name a pruned one. That is the ruling's
+        wording ("a younger child naming it"); the chain alone is transitive.
         Only lifted change freezes are pruned; active freezes are always
         preserved. rekor_anchors are never pruned.
         """

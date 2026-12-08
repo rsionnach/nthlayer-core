@@ -247,7 +247,9 @@ Core-specific methods (not on the VerdictStore ABC):
 - `descendants_of(verdict_id)` → `list[dict]`.
 - `relations_to(target_id, kinds=None)` → `list[dict]` — relation rows
   (`source_id`, `kind`, `target_id`, `target_kind`) naming the target,
-  optionally only of `kinds`; ordered by `source_id`, `kind`.
+  optionally only of `kinds`; ordered by `source_id`, `kind`. No HTTP
+  route yet: its first consumers are core's own outcome and override
+  paths (opensrm-5lo1, opensrm-9pz6).
 - `put_assessment` / `get_assessment` / `query_assessments`.
 - `put_case(case)` → `str`; `get_case(id)` → `dict | None`;
   `query_cases(*, state, priority, service, limit=100)` →
