@@ -38,6 +38,9 @@ RULING_TABLE = {
 }
 RETAINING = sorted(k for k, (_, keeps) in RULING_TABLE.items() if keeps)
 NOT_RETAINING = sorted(k for k, (_, keeps) in RULING_TABLE.items() if not keeps)
+# Collection-time guards: an empty list would parametrise to zero tests.
+assert len(RETAINING) == 4
+assert len(NOT_RETAINING) == 2
 
 _RELEASED = Path(__file__).parent / "fixtures" / "released-4.0.12.sqlite3"
 
@@ -145,6 +148,7 @@ MALFORMED = {
     "empty-id": [{"kind": "cause", "id": "", "target_kind": "verdict"}],
     "non-string-id": [{"kind": "cause", "id": 7, "target_kind": "verdict"}],
 }
+assert len(sorted(MALFORMED)) == 8
 
 
 class TestMalformed:
