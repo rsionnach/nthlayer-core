@@ -337,6 +337,15 @@ class TestRetentionClosure:
         events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
         assert [(e["kept_past_window"], e["depth"], e["deleted"]) for e in events] == [(0, 0, 0)]
 
+    def test_a_dangling_target_is_not_logged_as_kept(self, store):
+        """A relation can name a verdict core never stored. It enters the
+        kept set at depth 1 but keeps nothing, so the log reports neither."""
+        store.put_verdict(_verdict("v-young", days_ago=10, relations=[_rel("cause", "v-missing")]))
+        with capture_logs() as logs:
+            store.run_retention()
+        events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
+        assert [(e["kept_past_window"], e["depth"]) for e in events] == [(0, 0)]
+
     def test_a_rolled_back_run_logs_nothing(self, store):
         """The event reports committed deletions only: a later statement in
         the same transaction failing rolls the verdict delete back too."""
