@@ -51,7 +51,7 @@ nthlayer-core/
                   # mismatch guard).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
-                  # 10-table schema v1.5.1, WAL mode.
+                  # 11-table schema v1.6.0, WAL mode.
   tests/          # Full HTTP API + store + retention test suite
   tests/smoke/    # Walks every module via pkgutil + asserts every
                   # __all__ resolves; asserts CLI on PATH + --help
@@ -157,12 +157,12 @@ Uses a lookup dict, not regex.
 
 - `GET /health` → `{"status": "ok"}` — liveness check.
 
-## Store (SQLite, v1.5.1 schema)
+## Store (SQLite, v1.6.0 schema)
 
 Unified SQLite store, **owned exclusively by the core process**.
 Workers and bench access via the HTTP API — never directly.
 
-### Tables (10)
+### Tables (11)
 
 | Table | Purpose |
 |-------|---------|
@@ -174,7 +174,8 @@ Workers and bench access via the HTTP API — never directly.
 | `component_state` | Persistent state across restarts: `state` holds the whole body a component PUT, as JSON. `last_cursor`, `hysteresis_state` and `dedup_cache` are the pre-1.5.1 columns, read for rows not written since and never written now. |
 | `suppressions` | Suppression audit trail (POST/GET API live; not deferred). |
 | `rekor_anchors` | Forward-compat for v2 Rekor anchoring (empty in v1.5). |
-| `lineage` | Pre-computed transitive closure of verdict ancestry. |
+| `lineage` | Pre-computed transitive closure of `parent_ids`, the verdict-to-verdict chain only. |
+| `relations` | One row per entry of a verdict's typed `relations` (`source_id`, `kind`, `target_id`, `target_kind`), indexed by target and kind; not joined to `verdicts`, so assessment targets are kept. Added in 1.6.0, which backfills it from stored verdicts (entries common's `Relation` refuses are skipped and logged as `core_relations_backfill_skipped`) [opensrm-gz58]. |
 | `schema_meta` | Schema version tracking. |
 
 ### Design decisions
@@ -191,7 +192,9 @@ Workers and bench access via the HTTP API — never directly.
   (`_apply_effective_state`) — no DB write, avoids a background sweep
   process.
 - Retention: verdicts only pruned when old AND no younger descendant
-  in lineage AND not referenced by a surviving case; `rekor_anchors`
+  in lineage AND no younger verdict naming them by a retaining relation
+  kind (`outcome_of`, `reverses`, `annotates`, `cause`; not `evidence` or
+  `trigger`) AND not referenced by a surviving case [opensrm-gz58]; `rekor_anchors`
   never pruned; active change freezes always preserved.
 
 ### Public API (`Store`)
@@ -226,8 +229,11 @@ VerdictStore ABC methods (opensrm-jmy.18 B0 — used by
 
 Core-specific methods (not on the VerdictStore ABC):
 
-- `put_verdict(verdict)` → `str` — writes verdict + populates lineage
-  index.
+- `put_verdict(verdict)` → `str` — writes verdict + populates the lineage
+  index (from `parent_ids`) and the relations index (from `relations`).
+  Raises `ValueError`, writing nothing, when `relations` is not absent,
+  null, or a list of entries common's `Relation` accepts; `POST /verdicts`
+  returns that as 422 `verdict_invalid` with `fields: ["relations"]`.
 - `get_verdict(id)` → `dict | None`.
 - `query_verdicts(*, service, verdict_type, created_after,
   created_before, limit=100, order="desc")` → `list[dict]` — ordered by
@@ -239,6 +245,11 @@ Core-specific methods (not on the VerdictStore ABC):
 - `ancestors_of(verdict_id, max_hops=None)` → `list[dict]` — ordered
   by hop distance.
 - `descendants_of(verdict_id)` → `list[dict]`.
+- `relations_to(target_id, kinds=None)` → `list[dict]` — relation rows
+  (`source_id`, `kind`, `target_id`, `target_kind`) naming the target,
+  optionally only of `kinds`; ordered by `source_id`, `kind`. No HTTP
+  route yet: its first consumers are core's own outcome and override
+  paths (opensrm-5lo1, opensrm-9pz6).
 - `put_assessment` / `get_assessment` / `query_assessments`.
 - `put_case(case)` → `str`; `get_case(id)` → `dict | None`;
   `query_cases(*, state, priority, service, limit=100)` →
@@ -359,6 +370,9 @@ Core-specific methods (not on the VerdictStore ABC):
   (empty / nonexistent dir, invalid yaml skipped).
 - `test_store.py` — schema, verdicts, lineage, cases, freezes,
   heartbeats, component state.
+- `test_relations.py` (opensrm-gz58) — the ruling's relation table vs
+  common's, indexing by kind, malformed relations (store and POST),
+  retention by kind, upgrade backfill from the released fixture.
 - `test_store_verdictstore.py` (opensrm-jmy.18 B0) —
   TestStoreIsVerdictStore, TestPutAndGet,
   TestUpdateOutcomeUnconditional, TestUpdateOutcomeCAS (success /

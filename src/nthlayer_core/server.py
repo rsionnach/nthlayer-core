@@ -26,7 +26,12 @@ from nthlayer_common.overrides import (
     apply_override_to_verdict,
 )
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
-from nthlayer_core.store import COMPONENT_STATE_RESERVED_KEY, InvalidComponentState, Store
+from nthlayer_core.store import (
+    COMPONENT_STATE_RESERVED_KEY,
+    InvalidComponentState,
+    Store,
+    parse_relations,
+)
 
 logger = structlog.get_logger()
 
@@ -281,6 +286,20 @@ async def post_verdict(request: Request) -> JSONResponse:
     )
     if err:
         return err
+
+    # [opensrm-gz58] relations are indexed for lineage reads and retention,
+    # so one the index cannot hold is refused rather than stored unindexed.
+    try:
+        parse_relations(record.get("relations"))
+    except ValueError as e:
+        return JSONResponse(
+            {
+                "error": "verdict_invalid",
+                "detail": {"fields": ["relations"], "message": str(e)},
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
 
     try:
         store = _get_store()

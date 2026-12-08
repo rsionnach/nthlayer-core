@@ -32,7 +32,9 @@ PATHS: dict[str, dict] = {
                 "validation. Returns 422 ``invalid_json`` for malformed JSON, "
                 "400 ``envelope_invalid`` if an envelope cannot be unwrapped, "
                 "and 422 ``verdict_invalid`` if the inner record fails "
-                "required-field validation. Duplicate ids return 409 "
+                "required-field validation or carries a ``relations`` value "
+                "that is not a list of ``{kind, id, target_kind}`` entries "
+                "nthlayer-common's Relation accepts. Duplicate ids return 409 "
                 "``duplicate``. Verdicts are write-once; subsequent "
                 "resolution must use POST /verdicts/{id}/outcome or "
                 "POST /verdicts/{id}/override."
@@ -100,7 +102,9 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "``invalid_json`` (malformed body / non-object) or "
                         "``verdict_invalid`` (inner record missing required "
-                        "fields: id, type, created_at). The envelope path "
+                        "fields: id, type, created_at; or a malformed "
+                        "``relations``, reported as ``fields: [relations]`` "
+                        "with a ``message``). The envelope path "
                         "carries an ``envelope_version`` field on the error "
                         "body to let callers distinguish raw vs unwrapped."
                     ),

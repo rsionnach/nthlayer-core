@@ -18,7 +18,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from nthlayer_common.verdicts.models import AccuracyReport, Outcome, Verdict
+import structlog
+from nthlayer_common.verdicts.models import (
+    RELATION_KINDS_RETAINING_TARGET,
+    AccuracyReport,
+    Outcome,
+    Relation,
+    Verdict,
+)
 from nthlayer_common.verdicts.serialise import from_dict, to_dict
 from nthlayer_common.verdicts.store import (
     AccuracyFilter,
@@ -27,7 +34,26 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.5.1"
+SCHEMA_VERSION = "1.6.0"
+
+_log = structlog.get_logger(__name__)
+
+_RELATION_KEYS = ("kind", "id", "target_kind")
+
+# Typed relations index [opensrm-gz58]: one row per entry of a verdict's
+# `relations`, so a child can be found by what it names and why. Created by
+# _migrate rather than _SCHEMA, because a database from before 1.6.0 needs
+# the rows its stored verdicts already carry backfilled at the same moment.
+_RELATIONS_DDL = """
+CREATE TABLE relations (
+    source_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    PRIMARY KEY (source_id, kind, target_id, target_kind)
+);
+CREATE INDEX idx_relations_target_kind ON relations(target_id, kind);
+"""
 
 
 class InvalidComponentState(ValueError):
@@ -154,7 +180,8 @@ CREATE TABLE IF NOT EXISTS rekor_anchors (
     anchored_at TEXT NOT NULL
 );
 
--- Lineage index (pre-computed transitive closure)
+-- Lineage index (pre-computed transitive closure of parent_ids, the
+-- verdict-to-verdict chain only; typed relations live in `relations`)
 CREATE TABLE IF NOT EXISTS lineage (
     descendant_id TEXT NOT NULL,
     ancestor_id TEXT NOT NULL,
@@ -220,6 +247,49 @@ class Store(VerdictStore):
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(component_state)")}
             if "state" not in columns:
                 conn.execute("ALTER TABLE component_state ADD COLUMN state TEXT")
+            # 1.5.1 -> 1.6.0 (opensrm-gz58): the relations index. Created and
+            # backfilled in one transaction, so it exists only once full.
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relations'"
+            ).fetchone()
+            if exists is None:
+                for statement in _RELATIONS_DDL.split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
+                self._backfill_relations(conn)
+
+    @staticmethod
+    def _backfill_relations(conn: sqlite3.Connection) -> None:
+        """Index the relations that verdicts stored before 1.6.0 carry.
+
+        Lenient where put_verdict is strict: a released core stored any
+        `relations` value it was sent, and refusing to start over one bad
+        row would take the store down. An entry Relation refuses is skipped
+        and counted in one warning; the verdict's content is untouched.
+        """
+        rows = conn.execute(
+            "SELECT id, content FROM verdicts "
+            "WHERE json_extract(content, '$.relations') IS NOT NULL"
+        ).fetchall()
+        skipped: list[str] = []
+        for row in rows:
+            raw = json.loads(row["content"]).get("relations")
+            if not isinstance(raw, list):
+                skipped.append(row["id"])
+                continue
+            for entry in raw:
+                try:
+                    relation = _relation_from_entry(entry)
+                except ValueError:
+                    skipped.append(row["id"])
+                    continue
+                _insert_relation(conn, row["id"], relation)
+        if skipped:
+            _log.warning(
+                "core_relations_backfill_skipped",
+                entries=len(skipped),
+                verdict_ids=sorted(set(skipped)),
+            )
 
     @contextmanager
     def write_transaction(self):
@@ -408,9 +478,16 @@ class Store(VerdictStore):
     # -- Verdict operations --
 
     def put_verdict(self, verdict: dict[str, Any]) -> str:
-        """Write a verdict and populate lineage index. Returns verdict ID."""
+        """Write a verdict and index its lineage and relations. Returns its ID.
+
+        Raises ValueError, before writing anything, when ``relations`` is
+        present but not a list of ``{kind, id, target_kind}`` entries that
+        common's Relation accepts: a relation that cannot be indexed would
+        silently fail to keep its target alive under retention.
+        """
         vid = verdict["id"]
         parent_ids = verdict.get("parent_ids", [])
+        relations = parse_relations(verdict.get("relations"))
 
         with self.write_transaction() as conn:
             conn.execute(
@@ -429,6 +506,8 @@ class Store(VerdictStore):
                 ),
             )
             self._populate_lineage(conn, vid, parent_ids)
+            for relation in relations:
+                _insert_relation(conn, vid, relation)
         return vid
 
     def _populate_lineage(
@@ -545,6 +624,28 @@ class Store(VerdictStore):
             (verdict_id,),
         ).fetchall()
         return [json.loads(r["content"]) for r in rows]
+
+    def relations_to(
+        self, target_id: str, kinds: frozenset[str] | set[str] | None = None
+    ) -> list[dict[str, str]]:
+        """Relations naming ``target_id``, optionally only of ``kinds``.
+
+        Rows of the index, not verdicts: ``source_id`` is the verdict that
+        holds the relation. Not joined to ``verdicts``, so nothing is dropped
+        whatever the target is. Ordered by source_id then kind.
+        """
+        conn = self._get_conn()
+        sql = (
+            "SELECT source_id, kind, target_id, target_kind FROM relations "
+            "WHERE target_id = ?"
+        )
+        params: list[Any] = [target_id]
+        if kinds is not None:
+            ordered = sorted(kinds)
+            sql += f" AND kind IN ({', '.join('?' * len(ordered))})"
+            params.extend(ordered)
+        sql += " ORDER BY source_id, kind"
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
     # -- Assessment operations --
 
@@ -942,6 +1043,7 @@ class Store(VerdictStore):
     # Default retention windows (days).
     # Excluded tables:
     #   lineage          — cleaned as side-effect of verdict deletion
+    #   relations        — rows go with the verdict holding them
     #   component_state  — config data, not time-series
     #   schema_meta      — internal bookkeeping
     #   rekor_anchors    — permanent audit trail, never pruned
@@ -957,9 +1059,19 @@ class Store(VerdictStore):
     def run_retention(self, retention: dict[str, int] | None = None) -> dict[str, int]:
         """Prune expired rows per retention policy. Returns count of deleted rows per table.
 
-        Verdicts with younger descendants in the lineage table are NOT deleted
-        (referential integrity). Only lifted change freezes are pruned; active
-        freezes are always preserved. rekor_anchors are never pruned.
+        A verdict past its window is kept while any of these holds
+        (verdict-wire-shape.md decision 3, opensrm-gz58):
+        - a younger chain descendant (lineage, i.e. parent_ids);
+        - a younger verdict naming it by a relation whose kind retains its
+          target (common's RELATION_KINDS_RETAINING_TARGET: outcome_of,
+          reverses, annotates, cause). evidence and trigger do not;
+        - a case that references it.
+        A relation retains one hop, from a younger holder: an old holder kept
+        alive by a case or by its own child does not keep its target, so a
+        surviving verdict may name a pruned one. That is the ruling's
+        wording ("a younger child naming it"); the chain alone is transitive.
+        Only lifted change freezes are pruned; active freezes are always
+        preserved. rekor_anchors are never pruned.
         """
         ret = retention or self.DEFAULT_RETENTION
         for table, days in ret.items():
@@ -969,20 +1081,30 @@ class Store(VerdictStore):
         deleted: dict[str, int] = {}
 
         with self.write_transaction() as conn:
-            # Verdicts: delete old rows that have NO younger descendants
-            # AND are not referenced by any surviving case
+            # Verdicts: delete old rows with NO younger chain descendant,
+            # NO younger verdict naming them by a retaining relation kind,
+            # and no surviving case referencing them.
             cutoff = (now - timedelta(days=ret.get("verdicts", 365))).isoformat()
+            retaining = sorted(RELATION_KINDS_RETAINING_TARGET)
             result = conn.execute(
-                """DELETE FROM verdicts WHERE created_at < ?
+                f"""DELETE FROM verdicts WHERE created_at < ?
                    AND NOT EXISTS (
                        SELECT 1 FROM lineage l
                        JOIN verdicts v2 ON v2.id = l.descendant_id
                        WHERE l.ancestor_id = verdicts.id AND v2.created_at >= ?
                    )
                    AND NOT EXISTS (
+                       SELECT 1 FROM relations r
+                       JOIN verdicts v3 ON v3.id = r.source_id
+                       WHERE r.target_id = verdicts.id
+                         AND r.target_kind = 'verdict'
+                         AND r.kind IN ({', '.join('?' * len(retaining))})
+                         AND v3.created_at >= ?
+                   )
+                   AND NOT EXISTS (
                        SELECT 1 FROM cases c WHERE c.underlying_verdict = verdicts.id
                    )""",
-                (cutoff, cutoff),
+                (cutoff, cutoff, *retaining, cutoff),
             )
             deleted["verdicts"] = result.rowcount
             # Clean up orphaned lineage rows for deleted verdicts
@@ -991,6 +1113,12 @@ class Store(VerdictStore):
             )
             conn.execute(
                 "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.ancestor_id)"
+            )
+            # A relation row goes with the verdict that holds it. Rows whose
+            # target is gone stay: the target may be an assessment (its own
+            # retention), and the holder still names it.
+            conn.execute(
+                "DELETE FROM relations WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = relations.source_id)"
             )
 
             # Assessments
@@ -1039,6 +1167,43 @@ class Store(VerdictStore):
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+def _relation_from_entry(entry: Any) -> Relation:
+    """One wire entry ``{kind, id, target_kind}`` as a Relation, or ValueError."""
+    if not isinstance(entry, dict):
+        raise ValueError(
+            f"must be a mapping with keys {list(_RELATION_KEYS)}, got {entry!r}"
+        )
+    missing = [key for key in _RELATION_KEYS if key not in entry]
+    if missing:
+        raise ValueError(f"is missing {missing}")
+    return Relation(kind=entry["kind"], id=entry["id"], target_kind=entry["target_kind"])
+
+
+def parse_relations(raw: Any) -> list[Relation]:
+    """A verdict's ``relations`` as Relations, by the rule common's from_dict
+    applies: absent or null is none, otherwise a list whose every entry
+    Relation accepts. ValueError names the first bad entry's index."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f"'relations' must be a list, got {raw!r}")
+    relations = []
+    for index, entry in enumerate(raw):
+        try:
+            relations.append(_relation_from_entry(entry))
+        except ValueError as e:
+            raise ValueError(f"relations[{index}] {e}") from e
+    return relations
+
+
+def _insert_relation(conn: sqlite3.Connection, source_id: str, relation: Relation) -> None:
+    conn.execute(
+        """INSERT OR IGNORE INTO relations (source_id, kind, target_id, target_kind)
+           VALUES (?, ?, ?, ?)""",
+        (source_id, relation.kind, relation.id, relation.target_kind),
+    )
 
 
 def _state_problem(value: Any) -> str | None:
