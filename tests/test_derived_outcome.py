@@ -204,6 +204,18 @@ class TestOutcomeChildren:
         got = store.get_verdict("d1")
         assert got["derived"]["outcome_in_effect_id"] == "c-later"
 
+    def test_a_legacy_child_with_another_relation_kind_still_counts(self, store):
+        """Ruling 3 as clarified (Rob, 2026-12-08): only an outcome_of
+        relation takes a chain child off the legacy path; an annotates
+        relation to another verdict does not."""
+        store.put_verdict(_decision("d1"))
+        store.put_verdict(_decision("note-target"))
+        legacy = _legacy_child("d1", ts=_at(10), status="incorrect")
+        legacy["relations"] = [{"kind": "annotates", "id": "note-target", "target_kind": "verdict"}]
+        store.put_verdict(legacy)
+        got = store.get_verdict("d1")
+        assert (got["derived"]["outcome_in_effect_id"], got["outcome"]["status"]) == ("out-d1", "incorrect")
+
     def test_relation_child_does_not_resolve_its_chain_parent(self, store):
         """Ruling 3: a legacy child is one with no relation rows. A child
         whose outcome_of names d1 resolves d1 only, even when its parent_ids
@@ -508,6 +520,7 @@ class TestPostOutcome:
         assert parsed.verdict_type == "outcome_resolution"
         assert parsed.producer.system == "nthlayer-core"
         assert parsed.subject.ref == "d1"
+        assert parsed.subject.service == "pay"
         assert parsed.outcome.status == "overridden"
         assert parsed.outcome.resolution == "fraud"
         assert parsed.relations == [Relation(kind="outcome_of", id="d1", target_kind="verdict")]
