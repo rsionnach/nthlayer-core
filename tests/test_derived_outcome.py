@@ -521,6 +521,7 @@ class TestPostOutcome:
         assert parsed.producer.system == "nthlayer-core"
         assert parsed.subject.ref == "d1"
         assert parsed.subject.service == "pay"
+        assert parsed.judgment.reasoning == "chargeback"
         assert parsed.outcome.status == "overridden"
         assert parsed.outcome.resolution == "fraud"
         assert parsed.relations == [Relation(kind="outcome_of", id="d1", target_kind="verdict")]
