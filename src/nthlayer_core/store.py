@@ -1130,6 +1130,9 @@ class Store(VerdictStore):
         verdict names a pruned one by a retaining kind or by parent_ids.
         Only lifted change freezes are pruned; active freezes are always
         preserved. rekor_anchors are never pruned.
+
+        After the commit, logs ``core_retention_verdicts_kept`` with what the
+        closure kept past the window (opensrm-lc9h).
         """
         ret = retention or self.DEFAULT_RETENTION
         for table, days in ret.items():
@@ -1163,6 +1166,7 @@ class Store(VerdictStore):
             )
             deleted["verdicts"] = result.rowcount
             conn.execute("DROP TABLE temp.retention_kept")
+            # `cutoff` is reassigned per table below; the log needs this one.
             verdict_cutoff = cutoff
             # Clean up orphaned lineage rows for deleted verdicts
             conn.execute(

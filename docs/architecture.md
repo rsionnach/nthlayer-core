@@ -201,9 +201,12 @@ Workers and bench access via the HTTP API — never directly.
   pruned one by a retaining kind or by `parent_ids` (an `evidence` or
   `trigger` target can still go). A fixpoint loop rather than a recursive CTE, whose two
   recursive terms would need SQLite 3.34. The kept set is indexed by
-  depth so each pass reads only the last pass's ids, and each run logs
-  `core_retention_verdicts_kept` (`kept_past_window`, `depth`, `deleted`)
-  so an operator can see why old verdicts survived [opensrm-lc9h]. `rekor_anchors` never pruned;
+  depth so each pass reads only the last pass's ids. After it commits,
+  each run logs `core_retention_verdicts_kept` so an operator can see why
+  old verdicts survived [opensrm-lc9h]: `kept_past_window` (stored
+  verdicts past the window that the closure kept), `depth` (the furthest
+  pass that reached one of them; 0 when the window or a case keeps them
+  directly), `deleted` and the verdict `cutoff`. `rekor_anchors` never pruned;
   active change freezes always preserved.
 
 ### Public API (`Store`)
