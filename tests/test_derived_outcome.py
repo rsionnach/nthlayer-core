@@ -445,6 +445,32 @@ _LEGACY_MIRRORED = ("type", "created_at", "outcome_status", "resolution", "reaso
                     "parent_ids", "chain_depth", "pipeline_latency_ms", "service")
 
 
+class TestUnparseableTimestamp:
+    async def test_a_child_with_a_bad_timestamp_ranks_below_a_dated_one(self, client, store):
+        """POST /verdicts stores created_at as sent, so a child's Timestamp can
+        fail to parse. Reading its decision must not fail, and C3 can only
+        rank a child it can date: the dated child stays in effect even though
+        the undated one was received later."""
+        store.put_verdict(_decision("d1"))
+        store.put_verdict(_child("c-dated", "d1", "outcome_of", ts=_at(10), status="confirmed"))
+        bad = _child("c-bad", "d1", "outcome_of", ts=_at(20), status="incorrect")
+        bad["created_at"] = "not-a-date"
+        assert (await client.post("/verdicts", json=bad)).status_code == 201
+        r = await client.get("/verdicts/d1")
+        assert r.status_code == 200
+        assert (r.json()["derived"]["outcome_in_effect_id"], r.json()["outcome"]["status"]) == (
+            "c-dated", "confirmed")
+
+    async def test_among_undated_children_the_later_receipt_wins(self, client, store):
+        store.put_verdict(_decision("d1"))
+        for cid, status in (("c-bad-1", "confirmed"), ("c-bad-2", "incorrect")):
+            child = _child(cid, "d1", "outcome_of", ts=_at(10), status=status)
+            child["created_at"] = "not-a-date"
+            assert (await client.post("/verdicts", json=child)).status_code == 201
+        r = await client.get("/verdicts/d1")
+        assert r.json()["derived"]["outcome_in_effect_id"] == "c-bad-2"
+
+
 class TestPostOutcome:
     async def test_child_is_canonical_and_keeps_legacy_fields(self, client, store):
         """Ruling 2: the child from_dict parses, names the original by
@@ -468,6 +494,10 @@ class TestPostOutcome:
         assert parsed.outcome.status == "overridden"
         assert parsed.outcome.resolution == "fraud"
         assert parsed.relations == [Relation(kind="outcome_of", id="d1", target_kind="verdict")]
+        # Confidence 0.0 keeps a core-written resolution record out of any
+        # high-confidence sample; the outcome is closed when it is recorded.
+        assert parsed.judgment.confidence == 0.0
+        assert parsed.outcome.closed_at is not None
         assert set(_LEGACY_MIRRORED) <= set(stored)
         assert stored["type"] == "outcome_resolution"
         assert stored["outcome_status"] == "overridden"

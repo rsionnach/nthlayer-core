@@ -1340,13 +1340,12 @@ class Store(VerdictStore):
 def _child_timestamp(child: dict[str, Any]) -> datetime | None:
     """An outcome child's Timestamp (C3) as an aware datetime, or None.
 
-    ``created_at`` is the wire name to_dict writes for Verdict.timestamp;
-    a null or absent one falls back to the legacy ``timestamp`` key, the
-    precedence common's from_dict applies. A naive value is read as UTC.
+    ``created_at`` is the wire name to_dict writes for Verdict.timestamp,
+    and put_verdict refuses a verdict without one, so it is the only key
+    read. A naive value is read as UTC; one that does not parse (POST
+    /verdicts stores it as sent) gives None rather than failing the read.
     """
     raw = child.get("created_at")
-    if raw is None:
-        raw = child.get("timestamp")
     if not isinstance(raw, str):
         return None
     try:

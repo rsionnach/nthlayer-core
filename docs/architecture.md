@@ -94,9 +94,8 @@ decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
 `/ancestors`, `/descendants`) overlays, per verdict:
 
 - `outcome`: when the verdict has outcome children, the outcome of the one
-  in effect: latest timestamp (`created_at`, else legacy `timestamp`, as
-  aware datetimes, naive read as UTC; a missing or unparseable one ranks
-  lowest), equal timestamps to the larger `verdicts` rowid, i.e. received
+  in effect: latest timestamp (`created_at`, as an aware datetime, naive
+  read as UTC; one that does not parse ranks lowest), equal timestamps to the larger `verdicts` rowid, i.e. received
   last (A1 §4.6 C3). Outcome children are verdicts naming it by
   `outcome_of` plus legacy direct (`lineage` hop 1) children of type
   `outcome_resolution`, deduped. A legacy child's outcome is `{status:
