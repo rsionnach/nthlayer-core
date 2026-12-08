@@ -1157,13 +1157,7 @@ class Store(VerdictStore):
             )
             deleted["verdicts"] = result.rowcount
             conn.execute("DROP TABLE temp.retention_kept")
-            _log.info(
-                "core_retention_verdicts_kept",
-                kept_past_window=kept_past_window,
-                depth=depth,
-                deleted=deleted["verdicts"],
-                cutoff=cutoff,
-            )
+            verdict_cutoff = cutoff
             # Clean up orphaned lineage rows for deleted verdicts
             conn.execute(
                 "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.descendant_id)"
@@ -1208,6 +1202,14 @@ class Store(VerdictStore):
 
             # rekor_anchors: NEVER pruned (permanent)
 
+        # Logged after the commit, so a run that rolls back reports nothing.
+        _log.info(
+            "core_retention_verdicts_kept",
+            kept_past_window=kept_past_window,
+            depth=depth,
+            deleted=deleted["verdicts"],
+            cutoff=verdict_cutoff,
+        )
         return deleted
 
     # -- Table existence check --

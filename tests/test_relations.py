@@ -337,6 +337,17 @@ class TestRetentionClosure:
         events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
         assert [(e["kept_past_window"], e["depth"], e["deleted"]) for e in events] == [(0, 0, 0)]
 
+    def test_a_rolled_back_run_logs_nothing(self, store):
+        """The event reports committed deletions only: a later statement in
+        the same transaction failing rolls the verdict delete back too."""
+        store.put_verdict(_verdict("v-lone", days_ago=500))
+        with store.write_transaction() as conn:
+            conn.execute("DROP TABLE suppressions")
+        with capture_logs() as logs, pytest.raises(sqlite3.OperationalError):
+            store.run_retention()
+        assert [e for e in logs if e["event"] == "core_retention_verdicts_kept"] == []
+        assert store.get_verdict("v-lone") is not None
+
     def test_the_frontier_is_indexed_by_depth(self, store):
         """opensrm-lc9h: without an index on depth each pass scans the whole
         kept set while the write lock is held."""
