@@ -38,6 +38,8 @@ The console script was `nthlayer` before 4.0.0; it was renamed to `nthlayer-core
 
 **Upgrading from 3.x:** if nthlayer-generate is installed in the same environment, reinstall it after upgrading core, because the 3.x core package owned the `nthlayer` script file and the upgrade removes it: `pip install --force-reinstall --no-deps nthlayer-generate` (or `uv pip install --reinstall-package nthlayer-generate nthlayer-generate`).
 
+**Update your entrypoints.** 4.0.0 ships no `nthlayer` compatibility shim, so any systemd unit (`ExecStart`), Dockerfile (`CMD`/`ENTRYPOINT`), Kubernetes manifest (`command`/`args`) or process supervisor that still runs `nthlayer serve` will no longer start core after the upgrade. Change it to `nthlayer-core serve`; the flags are unchanged.
+
 ### 3. Choose a manifests directory
 
 `nthlayer-core` serves a read-only catalogue of OpenSRM service
