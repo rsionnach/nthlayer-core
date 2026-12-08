@@ -89,8 +89,11 @@ contract, or violate the "core is the only writer" invariant.
    verdicts/cases=365d, assessments/change_freezes/suppressions=90d,
    heartbeats=1d. `rekor_anchors` never pruned. Active change
    freezes always preserved. Verdicts only pruned when old AND no
-   younger descendant in lineage AND not referenced by a surviving
-   case. Pinned by `TestRetentionGuards`. Do not relax these
+   younger descendant in lineage (`parent_ids` only) AND no younger
+   verdict naming them by a relation kind in common's
+   `RELATION_KINDS_RETAINING_TARGET` AND not referenced by a surviving
+   case (verdict-wire-shape.md decision 3, opensrm-gz58). Pinned by
+   `TestRetentionGuards` and `test_relations.py::TestRetentionByKind`. Do not relax these
    without an explicit spec change.
 
 10. **A declared dependency range must admit exactly the versions tested.**

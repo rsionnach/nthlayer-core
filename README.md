@@ -66,9 +66,9 @@ Cases without an explicit `priority` are derived from `blast_radius` + `has_acti
 
 For step-by-step deployment, troubleshooting, and Litestream hardening, see [`docs/deploying.md`](docs/deploying.md).
 
-## Schema (v1.5.1)
+## Schema (v1.6.0)
 
-10 tables, string IDs, JSON TEXT content:
+11 tables, string IDs, JSON TEXT content:
 
 - `verdicts` — immutable records with lineage
 - `assessments` — non-decision component outputs
@@ -78,10 +78,11 @@ For step-by-step deployment, troubleshooting, and Litestream hardening, see [`do
 - `component_state` — persistent worker state across restarts: the whole JSON object a component PUTs, returned as sent
 - `suppressions` — suppression audit trail
 - `rekor_anchors` — empty in v1.5; populated in v2 (forward-compat)
-- `lineage` — pre-computed transitive closure for fast ancestor/descendant queries
+- `lineage` — pre-computed transitive closure of `parent_ids` (the verdict chain) for fast ancestor/descendant queries
+- `relations` — typed relations (`outcome_of`, `reverses`, `annotates`, `cause`, `evidence`, `trigger`) indexed by target and kind
 - `schema_meta` — schema version
 
-WAL mode + `PRAGMA synchronous=NORMAL` + `busy_timeout=5000`. Thread-local connection pool. `BEGIN IMMEDIATE` for all writes. Retention is policy-driven (verdicts only pruned when old AND no younger descendants AND no surviving case references); `rekor_anchors` are never pruned.
+WAL mode + `PRAGMA synchronous=NORMAL` + `busy_timeout=5000`. Thread-local connection pool. `BEGIN IMMEDIATE` for all writes. Retention is policy-driven (verdicts only pruned when old AND no younger chain descendant AND no younger verdict naming them by `outcome_of`, `reverses`, `annotates` or `cause` AND no surviving case references); `rekor_anchors` are never pruned.
 
 ## CLI
 

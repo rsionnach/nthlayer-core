@@ -28,6 +28,7 @@ class TestSchema:
         "suppressions",
         "rekor_anchors",
         "lineage",
+        "relations",
         "schema_meta",
     ]
 
@@ -46,7 +47,7 @@ class TestSchema:
         row = conn.execute(
             "SELECT value FROM schema_meta WHERE key = 'schema_version'"
         ).fetchone()
-        assert row["value"] == "1.5.1"
+        assert row["value"] == "1.6.0"
 
     def test_wal_mode(self, store):
         conn = store._get_conn()
