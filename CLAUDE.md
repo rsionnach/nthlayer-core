@@ -107,6 +107,11 @@ contract, or violate the "core is the only writer" invariant.
     `docs/architecture.md` → "Why the nthlayer-common range needs guarding"
     [opensrm-p3bm].
 
+    A commit that only raises the floor (and relocks) is typed `chore(deps):`,
+    not `fix:`. `chore` is hidden in `release-please-config.json`, so the bump
+    alone cuts no release and ships with this repo's next real change; a
+    `fix:` bump cuts a release that changes nothing for anyone [opensrm-nkve].
+
 ## Where to find detail
 
 - **OpenAPI 3.1 spec for the HTTP API**: `docs/api/openapi.json`
