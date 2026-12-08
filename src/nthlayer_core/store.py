@@ -1057,6 +1057,23 @@ class Store(VerdictStore):
     }
 
     @staticmethod
+    def _frontier_steps() -> tuple[str, str]:
+        """The two statements one fixpoint pass runs, each bound to
+        (next depth, current depth[, retaining kinds...]). Their ``k.depth = ?``
+        predicate is what the depth index serves; a test pins the plan."""
+        kinds = ", ".join("?" * len(RELATION_KINDS_RETAINING_TARGET))
+        lineage_step = """INSERT OR IGNORE INTO temp.retention_kept (id, depth)
+               SELECT l.ancestor_id, ? FROM temp.retention_kept k
+               JOIN lineage l ON l.descendant_id = k.id
+               WHERE k.depth = ?"""
+        relation_step = f"""INSERT OR IGNORE INTO temp.retention_kept (id, depth)
+               SELECT r.target_id, ? FROM temp.retention_kept k
+               JOIN relations r ON r.source_id = k.id
+               WHERE k.depth = ? AND r.target_kind = 'verdict'
+                 AND r.kind IN ({kinds})"""
+        return lineage_step, relation_step
+
+    @staticmethod
     def _mark_kept_verdicts(conn: sqlite3.Connection, cutoff: str) -> None:
         """Fill temp.retention_kept with every verdict id retention keeps.
 
@@ -1073,7 +1090,6 @@ class Store(VerdictStore):
         operator's Python.
         """
         retaining = sorted(RELATION_KINDS_RETAINING_TARGET)
-        kinds = ", ".join("?" * len(retaining))
         conn.execute(
             "CREATE TEMP TABLE IF NOT EXISTS retention_kept "
             "(id TEXT PRIMARY KEY NOT NULL, depth INTEGER NOT NULL)"
@@ -1091,23 +1107,11 @@ class Store(VerdictStore):
             "INSERT OR IGNORE INTO temp.retention_kept (id, depth) "
             "SELECT underlying_verdict, 0 FROM cases WHERE underlying_verdict IS NOT NULL"
         )
+        lineage_step, relation_step = Store._frontier_steps()
         current = 0
         while True:
-            added = conn.execute(
-                """INSERT OR IGNORE INTO temp.retention_kept (id, depth)
-                   SELECT l.ancestor_id, ? FROM temp.retention_kept k
-                   JOIN lineage l ON l.descendant_id = k.id
-                   WHERE k.depth = ?""",
-                (current + 1, current),
-            ).rowcount
-            added += conn.execute(
-                f"""INSERT OR IGNORE INTO temp.retention_kept (id, depth)
-                    SELECT r.target_id, ? FROM temp.retention_kept k
-                    JOIN relations r ON r.source_id = k.id
-                    WHERE k.depth = ? AND r.target_kind = 'verdict'
-                      AND r.kind IN ({kinds})""",
-                (current + 1, current, *retaining),
-            ).rowcount
+            added = conn.execute(lineage_step, (current + 1, current)).rowcount
+            added += conn.execute(relation_step, (current + 1, current, *retaining)).rowcount
             if added == 0:
                 return
             current += 1
