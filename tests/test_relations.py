@@ -208,14 +208,14 @@ class TestRetentionByKind:
         ]))
         assert store.run_retention()["verdicts"] == 0
 
-    def test_a_relation_does_not_retain_transitively(self, store):
-        """Relations are one hop; only the chain is transitive."""
+    def test_a_relation_retains_through_a_kept_holder(self, store):
+        """Amended decision 3 (opensrm-ck42): a target outlives the verdict
+        naming it, whatever keeps that verdict. Before, v-grand was pruned."""
         store.put_verdict(_verdict("v-grand", days_ago=500))
         store.put_verdict(_verdict("v-mid", days_ago=450, relations=[_rel("cause", "v-grand")]))
         store.put_verdict(_verdict("v-young", days_ago=10, relations=[_rel("cause", "v-mid")]))
-        assert store.run_retention()["verdicts"] == 1
-        assert store.get_verdict("v-grand") is None
-        assert store.get_verdict("v-mid") is not None
+        assert store.run_retention()["verdicts"] == 0
+        assert store.get_verdict("v-grand") is not None
 
     def test_relation_rows_go_with_their_holder(self, store):
         store.put_verdict(_verdict("v-old-child", days_ago=400, relations=[
@@ -223,6 +223,97 @@ class TestRetentionByKind:
         ]))
         store.run_retention()
         assert store.relations_to("asm-1") == []
+
+
+class TestRetentionClosure:
+    """The kept set of amended decision 3 (verdict-wire-shape.md, opensrm-ck42):
+    seeded by the window and by cases, closed under chain ancestry and
+    relations of a kind in RELATION_KINDS_RETAINING_TARGET. Each scenario below is one the record's
+    Amendment section names, or a closure step the rule implies."""
+
+    def _case(self, store, verdict_id: str) -> None:
+        store.put_case({
+            "id": f"case-{verdict_id}", "kind": "approval_required", "priority": "P1",
+            "created_at": _ts(10), "underlying_verdict": verdict_id,
+        })
+
+    @pytest.mark.parametrize("kind", RETAINING)
+    def test_a_case_held_holder_keeps_its_target(self, store, kind):
+        """An old holder kept alive by a case keeps its target, for every
+        retaining kind (an outcome child keeps its decision)."""
+        store.put_verdict(_verdict("v-decision", days_ago=500))
+        store.put_verdict(_verdict("v-held", days_ago=450, relations=[_rel(kind, "v-decision")]))
+        self._case(store, "v-held")
+        assert store.run_retention()["verdicts"] == 0
+        assert store.get_verdict("v-decision") is not None
+
+    def test_a_case_held_verdict_keeps_its_chain_ancestor(self, store):
+        """The chain gap the amendment closes: before, v-parent was pruned."""
+        store.put_verdict(_verdict("v-parent", days_ago=500))
+        store.put_verdict(_verdict("v-held", days_ago=450, parent_ids=["v-parent"]))
+        self._case(store, "v-held")
+        assert store.run_retention()["verdicts"] == 0
+        assert store.get_verdict("v-parent") is not None
+
+    def test_a_breach_outlives_the_autonomy_change_it_caused(self, store):
+        """The opensrm-hq2z shape: the change names its breach as a cause and
+        is kept by its own younger resolution record (parent_ids)."""
+        store.put_verdict(_verdict("v-breach", days_ago=370))
+        store.put_verdict(_verdict("v-change", days_ago=370, relations=[_rel("cause", "v-breach")]))
+        store.put_verdict(_verdict("out-v-change", days_ago=360, parent_ids=["v-change"]))
+        assert store.run_retention()["verdicts"] == 0
+        assert store.get_verdict("v-breach") is not None
+
+    def test_chain_and_relation_steps_alternate(self, store):
+        """young -chain-> a -cause-> b -chain-> c -annotates-> d: each step
+        needs the one before, so this takes four expansions."""
+        store.put_verdict(_verdict("v-d", days_ago=600))
+        store.put_verdict(_verdict("v-c", days_ago=590, relations=[_rel("annotates", "v-d")]))
+        store.put_verdict(_verdict("v-b", days_ago=580, parent_ids=["v-c"]))
+        store.put_verdict(_verdict("v-a", days_ago=570, relations=[_rel("cause", "v-b")]))
+        store.put_verdict(_verdict("v-young", days_ago=10, parent_ids=["v-a"]))
+        assert store.run_retention()["verdicts"] == 0
+        assert {v: store.get_verdict(v) is not None for v in ("v-a", "v-b", "v-c", "v-d")} == {
+            "v-a": True, "v-b": True, "v-c": True, "v-d": True}
+
+    @pytest.mark.parametrize("kind", NOT_RETAINING)
+    def test_a_kept_holder_does_not_keep_a_non_retaining_target(self, store, kind):
+        store.put_verdict(_verdict("v-old", days_ago=500))
+        store.put_verdict(_verdict("v-held", days_ago=450, relations=[_rel(kind, "v-old")]))
+        self._case(store, "v-held")
+        assert store.run_retention()["verdicts"] == 1
+        assert store.get_verdict("v-old") is None
+        assert store.get_verdict("v-held") is not None
+
+    def test_a_non_retaining_step_ends_the_closure(self, store):
+        """young -evidence-> a -cause-> b: a is not kept, so neither is b."""
+        store.put_verdict(_verdict("v-b", days_ago=600))
+        store.put_verdict(_verdict("v-a", days_ago=590, relations=[_rel("cause", "v-b")]))
+        store.put_verdict(_verdict("v-young", days_ago=10, relations=[_rel("evidence", "v-a")]))
+        assert store.run_retention()["verdicts"] == 2
+
+    def test_a_relation_cycle_with_a_kept_member_is_kept(self, store):
+        store.put_verdict(_verdict("v-x", days_ago=500, relations=[_rel("cause", "v-y")]))
+        store.put_verdict(_verdict("v-y", days_ago=500, relations=[_rel("annotates", "v-x")]))
+        store.put_verdict(_verdict("v-young", days_ago=10, relations=[_rel("reverses", "v-x")]))
+        assert store.run_retention()["verdicts"] == 0
+
+    def test_a_relation_cycle_nothing_reaches_is_pruned(self, store):
+        """A cycle does not keep itself: only the seeds start the closure."""
+        store.put_verdict(_verdict("v-x", days_ago=500, relations=[_rel("cause", "v-y")]))
+        store.put_verdict(_verdict("v-y", days_ago=500, relations=[_rel("annotates", "v-x")]))
+        assert store.run_retention()["verdicts"] == 2
+
+    def test_a_second_run_on_one_connection_starts_clean(self, store):
+        """The kept set is per run: a verdict kept by the first run's case is
+        pruned by the second once the case is gone."""
+        store.put_verdict(_verdict("v-old", days_ago=500))
+        self._case(store, "v-old")
+        assert store.run_retention()["verdicts"] == 0
+        with store.write_transaction() as conn:
+            conn.execute("DELETE FROM cases")
+        assert store.run_retention()["verdicts"] == 1
+        assert store.get_verdict("v-old") is None
 
 
 # -- Upgrading a released database -------------------------------------------
