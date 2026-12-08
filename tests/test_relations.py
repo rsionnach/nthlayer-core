@@ -315,6 +315,38 @@ class TestRetentionClosure:
         assert store.run_retention()["verdicts"] == 1
         assert store.get_verdict("v-old") is None
 
+    def test_retention_logs_what_the_closure_kept(self, store):
+        """opensrm-lc9h: one event per run says how many old verdicts the
+        closure kept, how deep it went, and how many it pruned."""
+        store.put_verdict(_verdict("v-b", days_ago=600))
+        store.put_verdict(_verdict("v-a", days_ago=590, relations=[_rel("cause", "v-b")]))
+        store.put_verdict(_verdict("v-young", days_ago=10, relations=[_rel("annotates", "v-a")]))
+        store.put_verdict(_verdict("v-other-young", days_ago=5))
+        store.put_verdict(_verdict("v-lone", days_ago=500))
+        with capture_logs() as logs:
+            store.run_retention()
+        events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
+        assert len(events) == 1
+        assert {k: events[0][k] for k in ("kept_past_window", "depth", "deleted", "log_level")} == {
+            "kept_past_window": 2, "depth": 2, "deleted": 1, "log_level": "info"}
+
+    def test_retention_logs_nothing_kept_past_the_window(self, store):
+        store.put_verdict(_verdict("v-young", days_ago=10))
+        with capture_logs() as logs:
+            store.run_retention()
+        events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
+        assert [(e["kept_past_window"], e["depth"], e["deleted"]) for e in events] == [(0, 0, 0)]
+
+    def test_the_frontier_is_indexed_by_depth(self, store):
+        """opensrm-lc9h: without an index on depth each pass scans the whole
+        kept set while the write lock is held."""
+        with store.write_transaction() as conn:
+            Store._mark_kept_verdicts(conn, _ts(365))
+            columns = [row[2] for row in conn.execute(
+                "PRAGMA temp.index_info('retention_kept_depth')")]
+            conn.execute("DROP TABLE temp.retention_kept")
+        assert columns == ["depth"]
+
 
 # -- Upgrading a released database -------------------------------------------
 

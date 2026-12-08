@@ -1057,7 +1057,7 @@ class Store(VerdictStore):
     }
 
     @staticmethod
-    def _mark_kept_verdicts(conn: sqlite3.Connection, cutoff: str) -> None:
+    def _mark_kept_verdicts(conn: sqlite3.Connection, cutoff: str) -> int:
         """Fill temp.retention_kept with every verdict id retention keeps.
 
         Seeds (depth 0): verdicts created at or after ``cutoff``, and the
@@ -1065,14 +1065,23 @@ class Store(VerdictStore):
         the retaining-relation targets of the ids at depth n, until a depth
         adds nothing. Each id enters once (the primary key), so each pass
         expands only the ids the last one added, and the loop ends after at
-        most one pass per id. Plain SQL rather than a recursive CTE with two recursive
-        terms, which needs SQLite 3.34; core runs on the operator's Python.
+        most one pass per id. The depth index keeps each pass to those ids
+        rather than a scan of the whole kept set, which held the write lock
+        for seconds on a large window with a long relation chain
+        (opensrm-lc9h). Plain SQL rather than a recursive CTE with two
+        recursive terms, which needs SQLite 3.34; core runs on the
+        operator's Python.
+
+        Returns the deepest depth reached (0 when nothing past the seeds).
         """
         retaining = sorted(RELATION_KINDS_RETAINING_TARGET)
         kinds = ", ".join("?" * len(retaining))
         conn.execute(
             "CREATE TEMP TABLE IF NOT EXISTS retention_kept "
             "(id TEXT PRIMARY KEY NOT NULL, depth INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS temp.retention_kept_depth ON retention_kept (depth)"
         )
         conn.execute("DELETE FROM temp.retention_kept")
         conn.execute(
@@ -1102,7 +1111,7 @@ class Store(VerdictStore):
                 (current + 1, current, *retaining),
             ).rowcount
             if added == 0:
-                return
+                return current
             current += 1
 
     def run_retention(self, retention: dict[str, int] | None = None) -> dict[str, int]:
@@ -1130,7 +1139,15 @@ class Store(VerdictStore):
         with self.write_transaction() as conn:
             # Verdicts: delete old rows no kept verdict reaches.
             cutoff = (now - timedelta(days=ret.get("verdicts", 365))).isoformat()
-            self._mark_kept_verdicts(conn, cutoff)
+            depth = self._mark_kept_verdicts(conn, cutoff)
+            # What the transitive keep did, before the kept set is dropped:
+            # one case or young annotator can pin a long old subgraph, and an
+            # operator asking why old verdicts survived needs to see it.
+            kept_past_window = conn.execute(
+                """SELECT COUNT(*) FROM temp.retention_kept k
+                   JOIN verdicts v ON v.id = k.id WHERE v.created_at < ?""",
+                (cutoff,),
+            ).fetchone()[0]
             result = conn.execute(
                 """DELETE FROM verdicts WHERE created_at < ?
                    AND NOT EXISTS (
@@ -1140,6 +1157,13 @@ class Store(VerdictStore):
             )
             deleted["verdicts"] = result.rowcount
             conn.execute("DROP TABLE temp.retention_kept")
+            _log.info(
+                "core_retention_verdicts_kept",
+                kept_past_window=kept_past_window,
+                depth=depth,
+                deleted=deleted["verdicts"],
+                cutoff=cutoff,
+            )
             # Clean up orphaned lineage rows for deleted verdicts
             conn.execute(
                 "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.descendant_id)"
