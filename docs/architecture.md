@@ -198,7 +198,8 @@ Workers and bench access via the HTTP API — never directly.
   every verdict a kept verdict names by a retaining relation kind
   (`outcome_of`, `reverses`, `annotates`, `cause`; not `evidence` or
   `trigger`) [opensrm-gz58, opensrm-ck42]. So no kept verdict names a
-  pruned one. A fixpoint loop rather than a recursive CTE, whose two
+  pruned one by a retaining kind or by `parent_ids` (an `evidence` or
+  `trigger` target can still go). A fixpoint loop rather than a recursive CTE, whose two
   recursive terms would need SQLite 3.34. `rekor_anchors` never pruned;
   active change freezes always preserved.
 

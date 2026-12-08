@@ -228,7 +228,7 @@ class TestRetentionByKind:
 class TestRetentionClosure:
     """The kept set of amended decision 3 (verdict-wire-shape.md, opensrm-ck42):
     seeded by the window and by cases, closed under chain ancestry and
-    relations of a kind marked yes. Each scenario below is one the record's
+    relations of a kind in RELATION_KINDS_RETAINING_TARGET. Each scenario below is one the record's
     Amendment section names, or a closure step the rule implies."""
 
     def _case(self, store, verdict_id: str) -> None:
@@ -239,7 +239,8 @@ class TestRetentionClosure:
 
     @pytest.mark.parametrize("kind", RETAINING)
     def test_a_case_held_holder_keeps_its_target(self, store, kind):
-        """An old outcome child kept alive by a case keeps its decision."""
+        """An old holder kept alive by a case keeps its target, for every
+        retaining kind (an outcome child keeps its decision)."""
         store.put_verdict(_verdict("v-decision", days_ago=500))
         store.put_verdict(_verdict("v-held", days_ago=450, relations=[_rel(kind, "v-decision")]))
         self._case(store, "v-held")
