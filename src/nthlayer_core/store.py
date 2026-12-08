@@ -1057,6 +1057,23 @@ class Store(VerdictStore):
     }
 
     @staticmethod
+    def _frontier_steps() -> tuple[str, str]:
+        """The two statements one fixpoint pass runs, each bound to
+        (next depth, current depth[, retaining kinds...]). Their ``k.depth = ?``
+        predicate is what the depth index serves; a test pins the plan."""
+        kinds = ", ".join("?" * len(RELATION_KINDS_RETAINING_TARGET))
+        lineage_step = """INSERT OR IGNORE INTO temp.retention_kept (id, depth)
+               SELECT l.ancestor_id, ? FROM temp.retention_kept k
+               JOIN lineage l ON l.descendant_id = k.id
+               WHERE k.depth = ?"""
+        relation_step = f"""INSERT OR IGNORE INTO temp.retention_kept (id, depth)
+               SELECT r.target_id, ? FROM temp.retention_kept k
+               JOIN relations r ON r.source_id = k.id
+               WHERE k.depth = ? AND r.target_kind = 'verdict'
+                 AND r.kind IN ({kinds})"""
+        return lineage_step, relation_step
+
+    @staticmethod
     def _mark_kept_verdicts(conn: sqlite3.Connection, cutoff: str) -> None:
         """Fill temp.retention_kept with every verdict id retention keeps.
 
@@ -1065,14 +1082,20 @@ class Store(VerdictStore):
         the retaining-relation targets of the ids at depth n, until a depth
         adds nothing. Each id enters once (the primary key), so each pass
         expands only the ids the last one added, and the loop ends after at
-        most one pass per id. Plain SQL rather than a recursive CTE with two recursive
-        terms, which needs SQLite 3.34; core runs on the operator's Python.
+        most one pass per id. The depth index keeps each pass to those ids
+        rather than a scan of the whole kept set, which held the write lock
+        for seconds on a large window with a long relation chain
+        (opensrm-lc9h). Plain SQL rather than a recursive CTE with two
+        recursive terms, which needs SQLite 3.34; core runs on the
+        operator's Python.
         """
         retaining = sorted(RELATION_KINDS_RETAINING_TARGET)
-        kinds = ", ".join("?" * len(retaining))
         conn.execute(
             "CREATE TEMP TABLE IF NOT EXISTS retention_kept "
             "(id TEXT PRIMARY KEY NOT NULL, depth INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS temp.retention_kept_depth ON retention_kept (depth)"
         )
         conn.execute("DELETE FROM temp.retention_kept")
         conn.execute(
@@ -1084,23 +1107,11 @@ class Store(VerdictStore):
             "INSERT OR IGNORE INTO temp.retention_kept (id, depth) "
             "SELECT underlying_verdict, 0 FROM cases WHERE underlying_verdict IS NOT NULL"
         )
+        lineage_step, relation_step = Store._frontier_steps()
         current = 0
         while True:
-            added = conn.execute(
-                """INSERT OR IGNORE INTO temp.retention_kept (id, depth)
-                   SELECT l.ancestor_id, ? FROM temp.retention_kept k
-                   JOIN lineage l ON l.descendant_id = k.id
-                   WHERE k.depth = ?""",
-                (current + 1, current),
-            ).rowcount
-            added += conn.execute(
-                f"""INSERT OR IGNORE INTO temp.retention_kept (id, depth)
-                    SELECT r.target_id, ? FROM temp.retention_kept k
-                    JOIN relations r ON r.source_id = k.id
-                    WHERE k.depth = ? AND r.target_kind = 'verdict'
-                      AND r.kind IN ({kinds})""",
-                (current + 1, current, *retaining),
-            ).rowcount
+            added = conn.execute(lineage_step, (current + 1, current)).rowcount
+            added += conn.execute(relation_step, (current + 1, current, *retaining)).rowcount
             if added == 0:
                 return
             current += 1
@@ -1119,6 +1130,9 @@ class Store(VerdictStore):
         verdict names a pruned one by a retaining kind or by parent_ids.
         Only lifted change freezes are pruned; active freezes are always
         preserved. rekor_anchors are never pruned.
+
+        After the commit, logs ``core_retention_verdicts_kept`` with what the
+        closure kept past the window (opensrm-lc9h).
         """
         ret = retention or self.DEFAULT_RETENTION
         for table, days in ret.items():
@@ -1131,6 +1145,18 @@ class Store(VerdictStore):
             # Verdicts: delete old rows no kept verdict reaches.
             cutoff = (now - timedelta(days=ret.get("verdicts", 365))).isoformat()
             self._mark_kept_verdicts(conn, cutoff)
+            # What the transitive keep did, before the kept set is dropped:
+            # one case or young annotator can pin a long old subgraph, and an
+            # operator asking why old verdicts survived needs to see it. Both
+            # figures are over stored verdicts past the window: the kept set
+            # also holds ids a relation or lineage row names but no verdict
+            # row has, which keep nothing.
+            kept_past_window, depth = conn.execute(
+                """SELECT COUNT(*), COALESCE(MAX(k.depth), 0)
+                   FROM temp.retention_kept k
+                   JOIN verdicts v ON v.id = k.id WHERE v.created_at < ?""",
+                (cutoff,),
+            ).fetchone()
             result = conn.execute(
                 """DELETE FROM verdicts WHERE created_at < ?
                    AND NOT EXISTS (
@@ -1140,6 +1166,8 @@ class Store(VerdictStore):
             )
             deleted["verdicts"] = result.rowcount
             conn.execute("DROP TABLE temp.retention_kept")
+            # `cutoff` is reassigned per table below; the log needs this one.
+            verdict_cutoff = cutoff
             # Clean up orphaned lineage rows for deleted verdicts
             conn.execute(
                 "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.descendant_id)"
@@ -1184,6 +1212,14 @@ class Store(VerdictStore):
 
             # rekor_anchors: NEVER pruned (permanent)
 
+        # Logged after the commit, so a run that rolls back reports nothing.
+        _log.info(
+            "core_retention_verdicts_kept",
+            kept_past_window=kept_past_window,
+            depth=depth,
+            deleted=deleted["verdicts"],
+            cutoff=verdict_cutoff,
+        )
         return deleted
 
     # -- Table existence check --

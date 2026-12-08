@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from structlog.testing import capture_logs
 from httpx import ASGITransport, AsyncClient
-from nthlayer_common.verdicts.models import RELATION_RULES, Relation
+from nthlayer_common.verdicts.models import RELATION_KINDS_RETAINING_TARGET, RELATION_RULES, Relation
 
 from nthlayer_core.server import app, set_store
 from nthlayer_core.store import SCHEMA_VERSION, Store, parse_relations
@@ -314,6 +314,77 @@ class TestRetentionClosure:
             conn.execute("DELETE FROM cases")
         assert store.run_retention()["verdicts"] == 1
         assert store.get_verdict("v-old") is None
+
+    def test_retention_logs_what_the_closure_kept(self, store):
+        """opensrm-lc9h: one event per run says how many old verdicts the
+        closure kept, how deep it went, and how many it pruned."""
+        store.put_verdict(_verdict("v-b", days_ago=600))
+        store.put_verdict(_verdict("v-a", days_ago=590, relations=[_rel("cause", "v-b")]))
+        store.put_verdict(_verdict("v-young", days_ago=10, relations=[_rel("annotates", "v-a")]))
+        store.put_verdict(_verdict("v-other-young", days_ago=5))
+        store.put_verdict(_verdict("v-lone", days_ago=500))
+        before = datetime.now(timezone.utc)
+        with capture_logs() as logs:
+            store.run_retention({"verdicts": 400})
+        after = datetime.now(timezone.utc)
+        events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
+        assert len(events) == 1
+        assert {k: events[0][k] for k in ("kept_past_window", "depth", "deleted", "log_level")} == {
+            "kept_past_window": 2, "depth": 2, "deleted": 1, "log_level": "info"}
+        # The logged cutoff is the verdict window's, not another table's.
+        cutoff = datetime.fromisoformat(events[0]["cutoff"])
+        assert before - timedelta(days=400) <= cutoff <= after - timedelta(days=400)
+
+    def test_retention_logs_nothing_kept_past_the_window(self, store):
+        store.put_verdict(_verdict("v-young", days_ago=10))
+        with capture_logs() as logs:
+            store.run_retention()
+        events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
+        assert [(e["kept_past_window"], e["depth"], e["deleted"]) for e in events] == [(0, 0, 0)]
+
+    def test_a_dangling_target_is_not_logged_as_kept(self, store):
+        """A relation can name a verdict core never stored. It enters the
+        kept set at depth 1 but keeps nothing, so the log reports neither."""
+        store.put_verdict(_verdict("v-young", days_ago=10, relations=[_rel("cause", "v-missing")]))
+        with capture_logs() as logs:
+            store.run_retention()
+        events = [e for e in logs if e["event"] == "core_retention_verdicts_kept"]
+        assert [(e["kept_past_window"], e["depth"]) for e in events] == [(0, 0)]
+
+    def test_a_rolled_back_run_logs_nothing(self, store):
+        """The event reports committed deletions only: a later statement in
+        the same transaction failing rolls the verdict delete back too."""
+        store.put_verdict(_verdict("v-lone", days_ago=500))
+        with store.write_transaction() as conn:
+            conn.execute("DROP TABLE suppressions")
+        with capture_logs() as logs, pytest.raises(sqlite3.OperationalError):
+            store.run_retention()
+        assert [e for e in logs if e["event"] == "core_retention_verdicts_kept"] == []
+        assert store.get_verdict("v-lone") is not None
+
+    def test_the_frontier_is_indexed_by_depth(self, store):
+        """opensrm-lc9h: without an index on depth each pass scans the whole
+        kept set while the write lock is held."""
+        with store.write_transaction() as conn:
+            Store._mark_kept_verdicts(conn, _ts(365))
+            columns = [row[2] for row in conn.execute(
+                "PRAGMA temp.index_info('retention_kept_depth')")]
+            kinds = sorted(RELATION_KINDS_RETAINING_TARGET)
+            lineage_step, relation_step = Store._frontier_steps()
+            plans = {
+                name: [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+                for name, sql, params in (
+                    ("lineage", lineage_step, (1, 0)),
+                    ("relations", relation_step, (1, 0, *kinds)),
+                )
+            }
+            conn.execute("DROP TABLE temp.retention_kept")
+        assert columns == ["depth"]
+        # Each pass reads only the last pass's ids: an equality search on the
+        # depth index. A range (depth<=?) also uses the index but re-reads
+        # every earlier pass, which INSERT OR IGNORE would hide.
+        assert {name: any("USING INDEX retention_kept_depth (depth=?)" in step for step in plan)
+                for name, plan in plans.items()} == {"lineage": True, "relations": True}
 
 
 # -- Upgrading a released database -------------------------------------------

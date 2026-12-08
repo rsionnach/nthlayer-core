@@ -200,7 +200,13 @@ Workers and bench access via the HTTP API — never directly.
   `trigger`) [opensrm-gz58, opensrm-ck42]. So no kept verdict names a
   pruned one by a retaining kind or by `parent_ids` (an `evidence` or
   `trigger` target can still go). A fixpoint loop rather than a recursive CTE, whose two
-  recursive terms would need SQLite 3.34. `rekor_anchors` never pruned;
+  recursive terms would need SQLite 3.34. The kept set is indexed by
+  depth so each pass reads only the last pass's ids. After it commits,
+  each run logs `core_retention_verdicts_kept` so an operator can see why
+  old verdicts survived [opensrm-lc9h]: `kept_past_window` (stored
+  verdicts past the window that the closure kept), `depth` (the furthest
+  pass that reached one of them; 0 when the window or a case keeps them
+  directly), `deleted` and the verdict `cutoff`. `rekor_anchors` never pruned;
   active change freezes always preserved.
 
 ### Public API (`Store`)
