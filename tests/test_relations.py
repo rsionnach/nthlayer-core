@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 from httpx import ASGITransport, AsyncClient
 from nthlayer_common.verdicts.models import RELATION_RULES, Relation
 
@@ -140,7 +141,9 @@ class TestIndex:
 # is the rule a canonical verdict meets.
 MALFORMED = {
     "not-a-list": {"kind": "cause", "id": "v-x", "target_kind": "verdict"},
-    "entry-not-mapping": ["v-x"],
+    "entry-is-string": ["v-x"],
+    "entry-is-null": [None],
+    "entry-is-number": [7],
     "missing-target-kind": [{"kind": "cause", "id": "v-x"}],
     "unknown-kind": [{"kind": "caused_by", "id": "v-x", "target_kind": "verdict"}],
     "unknown-target-kind": [{"kind": "evidence", "id": "v-x", "target_kind": "case"}],
@@ -148,7 +151,7 @@ MALFORMED = {
     "empty-id": [{"kind": "cause", "id": "", "target_kind": "verdict"}],
     "non-string-id": [{"kind": "cause", "id": 7, "target_kind": "verdict"}],
 }
-assert len(sorted(MALFORMED)) == 8
+assert len(sorted(MALFORMED)) == 10
 
 
 class TestMalformed:
@@ -259,14 +262,25 @@ class TestUpgrade:
         _insert_as_released(released_db, "v-good", [
             _rel("cause", "v-t"), _rel("evidence", "asm-1", "assessment"),
         ])
-        # One good entry beside one bad: the good one is still indexed.
+        # Bad entries BEFORE a good one: the good one is still indexed. The
+        # null entry is one only an isinstance check refuses ("kind" in None
+        # is a TypeError, which would stop the store from starting).
         _insert_as_released(released_db, "v-mixed", [
-            _rel("annotates", "v-t"), {"kind": "caused_by", "id": "v-t", "target_kind": "verdict"},
+            {"kind": "caused_by", "id": "v-t", "target_kind": "verdict"},
+            None,
+            _rel("annotates", "v-t"),
         ])
         _insert_as_released(released_db, "v-not-list", {"kind": "cause"})
         _insert_as_released(released_db, "v-none", None)
-        store = Store(released_db)
+        with capture_logs() as logs:
+            store = Store(released_db)
         try:
+            skipped = [e for e in logs if e["event"] == "core_relations_backfill_skipped"]
+            assert len(skipped) == 1
+            assert skipped[0]["log_level"] == "warning"
+            # Two bad entries in v-mixed, one non-list value in v-not-list.
+            assert skipped[0]["entries"] == 3
+            assert skipped[0]["verdict_ids"] == ["v-mixed", "v-not-list"]
             assert [(r["source_id"], r["kind"]) for r in store.relations_to("v-t")] == [
                 ("v-good", "cause"), ("v-mixed", "annotates")]
             assert [r["source_id"] for r in store.relations_to("asm-1")] == ["v-good"]
