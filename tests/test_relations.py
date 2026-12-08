@@ -380,8 +380,10 @@ class TestRetentionClosure:
             }
             conn.execute("DROP TABLE temp.retention_kept")
         assert columns == ["depth"]
-        # Each pass reads the frontier through the index, not a scan of k.
-        assert {name: any("USING INDEX retention_kept_depth" in step for step in plan)
+        # Each pass reads only the last pass's ids: an equality search on the
+        # depth index. A range (depth<=?) also uses the index but re-reads
+        # every earlier pass, which INSERT OR IGNORE would hide.
+        assert {name: any("USING INDEX retention_kept_depth (depth=?)" in step for step in plan)
                 for name, plan in plans.items()} == {"lineage": True, "relations": True}
 
 
