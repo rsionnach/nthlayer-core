@@ -445,7 +445,24 @@ _LEGACY_MIRRORED = ("type", "created_at", "outcome_status", "resolution", "reaso
                     "parent_ids", "chain_depth", "pipeline_latency_ms", "service")
 
 
+# What POST /verdicts stores as created_at without checking it: a string
+# that is not ISO-8601 (the ValueError path) and a JSON number (not a string).
+_UNDATED = ["not-a-date", 123]
+assert len(_UNDATED) == 2
+
+
 class TestUnparseableTimestamp:
+    @pytest.mark.parametrize("bad_ts", _UNDATED)
+    async def test_any_undated_child_ranks_below_a_dated_one(self, client, store, bad_ts):
+        store.put_verdict(_decision("d1"))
+        store.put_verdict(_child("c-dated", "d1", "outcome_of", ts=_at(10), status="confirmed"))
+        bad = _child("c-bad", "d1", "outcome_of", ts=_at(20), status="incorrect")
+        bad["created_at"] = bad_ts
+        assert (await client.post("/verdicts", json=bad)).status_code == 201
+        r = await client.get("/verdicts/d1")
+        assert r.status_code == 200
+        assert r.json()["derived"]["outcome_in_effect_id"] == "c-dated"
+
     async def test_a_child_with_a_bad_timestamp_ranks_below_a_dated_one(self, client, store):
         """POST /verdicts stores created_at as sent, so a child's Timestamp can
         fail to parse. Reading its decision must not fail, and C3 can only
