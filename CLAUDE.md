@@ -88,13 +88,15 @@ contract, or violate the "core is the only writer" invariant.
 9. **Retention has guards.** `run_retention` defaults:
    verdicts/cases=365d, assessments/change_freezes/suppressions=90d,
    heartbeats=1d. `rekor_anchors` never pruned. Active change
-   freezes always preserved. Verdicts only pruned when old AND no
-   younger descendant in lineage (`parent_ids` only) AND no younger
-   verdict naming them by a relation kind in common's
-   `RELATION_KINDS_RETAINING_TARGET` AND not referenced by a surviving
-   case (verdict-wire-shape.md decision 3, opensrm-gz58). Pinned by
-   `TestRetentionGuards` and `test_relations.py::TestRetentionByKind`. Do not relax these
-   without an explicit spec change.
+   freezes always preserved. A verdict is only pruned when old AND no
+   kept verdict reaches it. The kept set is a fixpoint: the verdicts
+   inside the window and those a case references, closed under chain
+   ancestry (lineage, `parent_ids` only) and under relations of a kind in
+   common's `RELATION_KINDS_RETAINING_TARGET` (verdict-wire-shape.md
+   decision 3 as amended, opensrm-gz58, opensrm-ck42). Pinned by
+   `TestRetentionGuards` and `test_relations.py::TestRetentionByKind` /
+   `TestRetentionClosure`. Do not relax these without an explicit spec
+   change.
 
 10. **A declared dependency range must admit exactly the versions tested.**
     Not the oldest that imports, not a future major. The floor equals the

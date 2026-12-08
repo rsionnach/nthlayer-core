@@ -1056,20 +1056,67 @@ class Store(VerdictStore):
         "suppressions": 90,
     }
 
+    @staticmethod
+    def _mark_kept_verdicts(conn: sqlite3.Connection, cutoff: str) -> None:
+        """Fill temp.retention_kept with every verdict id retention keeps.
+
+        Seeds (depth 0): verdicts created at or after ``cutoff``, and the
+        verdict each case references. Depth n+1 is the chain ancestors and
+        the retaining-relation targets of the ids at depth n, until a depth
+        adds nothing. Each id enters once (the primary key), so each pass
+        expands only the ids the last one added, and the loop ends after at
+        most one pass per id. Plain SQL rather than a recursive CTE with two recursive
+        terms, which needs SQLite 3.34; core runs on the operator's Python.
+        """
+        retaining = sorted(RELATION_KINDS_RETAINING_TARGET)
+        kinds = ", ".join("?" * len(retaining))
+        conn.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS retention_kept "
+            "(id TEXT PRIMARY KEY NOT NULL, depth INTEGER NOT NULL)"
+        )
+        conn.execute("DELETE FROM temp.retention_kept")
+        conn.execute(
+            "INSERT OR IGNORE INTO temp.retention_kept (id, depth) "
+            "SELECT id, 0 FROM verdicts WHERE created_at >= ?",
+            (cutoff,),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO temp.retention_kept (id, depth) "
+            "SELECT underlying_verdict, 0 FROM cases WHERE underlying_verdict IS NOT NULL"
+        )
+        current = 0
+        while True:
+            added = conn.execute(
+                """INSERT OR IGNORE INTO temp.retention_kept (id, depth)
+                   SELECT l.ancestor_id, ? FROM temp.retention_kept k
+                   JOIN lineage l ON l.descendant_id = k.id
+                   WHERE k.depth = ?""",
+                (current + 1, current),
+            ).rowcount
+            added += conn.execute(
+                f"""INSERT OR IGNORE INTO temp.retention_kept (id, depth)
+                    SELECT r.target_id, ? FROM temp.retention_kept k
+                    JOIN relations r ON r.source_id = k.id
+                    WHERE k.depth = ? AND r.target_kind = 'verdict'
+                      AND r.kind IN ({kinds})""",
+                (current + 1, current, *retaining),
+            ).rowcount
+            if added == 0:
+                return
+            current += 1
+
     def run_retention(self, retention: dict[str, int] | None = None) -> dict[str, int]:
         """Prune expired rows per retention policy. Returns count of deleted rows per table.
 
-        A verdict past its window is kept while any of these holds
-        (verdict-wire-shape.md decision 3, opensrm-gz58):
-        - a younger chain descendant (lineage, i.e. parent_ids);
-        - a younger verdict naming it by a relation whose kind retains its
-          target (common's RELATION_KINDS_RETAINING_TARGET: outcome_of,
-          reverses, annotates, cause). evidence and trigger do not;
-        - a case that references it.
-        A relation retains one hop, from a younger holder: an old holder kept
-        alive by a case or by its own child does not keep its target, so a
-        surviving verdict may name a pruned one. That is the ruling's
-        wording ("a younger child naming it"); the chain alone is transitive.
+        A verdict past its window is pruned unless a kept verdict reaches it
+        (verdict-wire-shape.md decision 3 as amended, opensrm-ck42). The kept
+        set is a fixpoint (see _mark_kept_verdicts): it starts with the
+        verdicts inside the window and those a case references, and takes in
+        every chain ancestor (lineage, i.e. parent_ids) of a kept verdict and
+        every verdict a kept verdict names by a relation whose kind retains
+        its target (common's RELATION_KINDS_RETAINING_TARGET: outcome_of,
+        reverses, annotates, cause; evidence and trigger do not). So no kept
+        verdict names a pruned one by a retaining kind or by parent_ids.
         Only lifted change freezes are pruned; active freezes are always
         preserved. rekor_anchors are never pruned.
         """
@@ -1081,32 +1128,18 @@ class Store(VerdictStore):
         deleted: dict[str, int] = {}
 
         with self.write_transaction() as conn:
-            # Verdicts: delete old rows with NO younger chain descendant,
-            # NO younger verdict naming them by a retaining relation kind,
-            # and no surviving case referencing them.
+            # Verdicts: delete old rows no kept verdict reaches.
             cutoff = (now - timedelta(days=ret.get("verdicts", 365))).isoformat()
-            retaining = sorted(RELATION_KINDS_RETAINING_TARGET)
+            self._mark_kept_verdicts(conn, cutoff)
             result = conn.execute(
-                f"""DELETE FROM verdicts WHERE created_at < ?
+                """DELETE FROM verdicts WHERE created_at < ?
                    AND NOT EXISTS (
-                       SELECT 1 FROM lineage l
-                       JOIN verdicts v2 ON v2.id = l.descendant_id
-                       WHERE l.ancestor_id = verdicts.id AND v2.created_at >= ?
-                   )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM relations r
-                       JOIN verdicts v3 ON v3.id = r.source_id
-                       WHERE r.target_id = verdicts.id
-                         AND r.target_kind = 'verdict'
-                         AND r.kind IN ({', '.join('?' * len(retaining))})
-                         AND v3.created_at >= ?
-                   )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM cases c WHERE c.underlying_verdict = verdicts.id
+                       SELECT 1 FROM temp.retention_kept k WHERE k.id = verdicts.id
                    )""",
-                (cutoff, cutoff, *retaining, cutoff),
+                (cutoff,),
             )
             deleted["verdicts"] = result.rowcount
+            conn.execute("DROP TABLE temp.retention_kept")
             # Clean up orphaned lineage rows for deleted verdicts
             conn.execute(
                 "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.descendant_id)"

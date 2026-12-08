@@ -82,7 +82,7 @@ For step-by-step deployment, troubleshooting, and Litestream hardening, see [`do
 - `relations` — typed relations (`outcome_of`, `reverses`, `annotates`, `cause`, `evidence`, `trigger`) indexed by target and kind
 - `schema_meta` — schema version
 
-WAL mode + `PRAGMA synchronous=NORMAL` + `busy_timeout=5000`. Thread-local connection pool. `BEGIN IMMEDIATE` for all writes. Retention is policy-driven (verdicts only pruned when old AND no younger chain descendant AND no younger verdict naming them by `outcome_of`, `reverses`, `annotates` or `cause` AND no surviving case references); `rekor_anchors` are never pruned.
+WAL mode + `PRAGMA synchronous=NORMAL` + `busy_timeout=5000`. Thread-local connection pool. `BEGIN IMMEDIATE` for all writes. Retention is policy-driven (a verdict is only pruned when old AND no kept verdict reaches it: the kept set starts with the verdicts inside the window and those a case references, and takes in their chain ancestors and every verdict they name by `outcome_of`, `reverses`, `annotates` or `cause`, to a fixpoint); `rekor_anchors` are never pruned.
 
 ## CLI
 

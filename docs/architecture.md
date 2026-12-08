@@ -191,11 +191,16 @@ Workers and bench access via the HTTP API — never directly.
 - Expired leases revert to pending in the presentation layer
   (`_apply_effective_state`) — no DB write, avoids a background sweep
   process.
-- Retention: verdicts only pruned when old AND no younger descendant
-  in lineage AND no younger verdict naming them by a retaining relation
-  kind (`outcome_of`, `reverses`, `annotates`, `cause`; not `evidence` or
-  `trigger`) AND not referenced by a surviving case [opensrm-gz58]; `rekor_anchors`
-  never pruned; active change freezes always preserved.
+- Retention: a verdict is only pruned when old AND no kept verdict
+  reaches it. The kept set (`_mark_kept_verdicts`, a fixpoint over a
+  temp table) starts with the verdicts inside the window and those a case
+  references, and takes in every chain ancestor of a kept verdict and
+  every verdict a kept verdict names by a retaining relation kind
+  (`outcome_of`, `reverses`, `annotates`, `cause`; not `evidence` or
+  `trigger`) [opensrm-gz58, opensrm-ck42]. So no kept verdict names a
+  pruned one. A fixpoint loop rather than a recursive CTE, whose two
+  recursive terms would need SQLite 3.34. `rekor_anchors` never pruned;
+  active change freezes always preserved.
 
 ### Public API (`Store`)
 
@@ -372,7 +377,8 @@ Core-specific methods (not on the VerdictStore ABC):
   heartbeats, component state.
 - `test_relations.py` (opensrm-gz58) — the ruling's relation table vs
   common's, indexing by kind, malformed relations (store and POST),
-  retention by kind, upgrade backfill from the released fixture.
+  retention by kind, the kept-set closure (TestRetentionClosure,
+  opensrm-ck42), upgrade backfill from the released fixture.
 - `test_store_verdictstore.py` (opensrm-jmy.18 B0) —
   TestStoreIsVerdictStore, TestPutAndGet,
   TestUpdateOutcomeUnconditional, TestUpdateOutcomeCAS (success /
