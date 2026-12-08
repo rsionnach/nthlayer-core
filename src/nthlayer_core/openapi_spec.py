@@ -100,8 +100,9 @@ OPENAPI: dict[str, Any] = {
             "management, manifest catalogue, heartbeats, component state. "
             "Workers and bench access the store exclusively through these "
             "endpoints. Verdicts are immutable after creation; outcome "
-            "resolution writes a new verdict referencing the original as "
-            "parent."
+            "resolution writes a new verdict naming the original, and "
+            "reads return the outcome in effect derived from such "
+            "children."
         ),
     },
     "servers": [

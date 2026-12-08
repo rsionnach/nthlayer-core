@@ -313,8 +313,14 @@ class Store(VerdictStore):
         self.put_verdict(to_dict(verdict))
 
     def get(self, verdict_id: str) -> Verdict | None:
-        """Implement VerdictStore.get: read via get_verdict and deserialise."""
-        d = self.get_verdict(verdict_id)
+        """Implement VerdictStore.get: the STORED verdict, deserialised.
+
+        Raw, not derived [opensrm-5lo1]: apply_override_to_verdict reads the
+        verdict here and compare-and-swaps against the outcome it sees, and
+        update_outcome's CAS predicate tests the stored ``outcome.status``.
+        Handing it the outcome in effect would make the two disagree.
+        """
+        d = self._get_stored_verdict(verdict_id)
         if d is None:
             return None
         return from_dict(d)
@@ -539,7 +545,8 @@ class Store(VerdictStore):
                 (descendant_id, parent_id),
             )
 
-    def get_verdict(self, verdict_id: str) -> dict[str, Any] | None:
+    def _get_stored_verdict(self, verdict_id: str) -> dict[str, Any] | None:
+        """The verdict exactly as stored, with nothing derived."""
         conn = self._get_conn()
         row = conn.execute(
             "SELECT content FROM verdicts WHERE id = ?", (verdict_id,)
@@ -547,6 +554,13 @@ class Store(VerdictStore):
         if row is None:
             return None
         return json.loads(row["content"])
+
+    def get_verdict(self, verdict_id: str) -> dict[str, Any] | None:
+        """The verdict with its derived outcome state; see _with_derived."""
+        verdict = self._get_stored_verdict(verdict_id)
+        if verdict is None:
+            return None
+        return self._with_derived([verdict])[0]
 
     def query_verdicts(
         self,
@@ -592,7 +606,7 @@ class Store(VerdictStore):
         params.append(limit)
 
         rows = conn.execute(sql, params).fetchall()
-        return [json.loads(r["content"]) for r in rows]
+        return self._with_derived([json.loads(r["content"]) for r in rows])
 
     def ancestors_of(self, verdict_id: str, max_hops: int | None = None) -> list[dict[str, Any]]:
         conn = self._get_conn()
@@ -612,7 +626,7 @@ class Store(VerdictStore):
                    ORDER BY l.hop_distance""",
                 (verdict_id,),
             ).fetchall()
-        return [json.loads(r["content"]) for r in rows]
+        return self._with_derived([json.loads(r["content"]) for r in rows])
 
     def descendants_of(self, verdict_id: str) -> list[dict[str, Any]]:
         conn = self._get_conn()
@@ -623,7 +637,86 @@ class Store(VerdictStore):
                ORDER BY l.hop_distance""",
             (verdict_id,),
         ).fetchall()
-        return [json.loads(r["content"]) for r in rows]
+        return self._with_derived([json.loads(r["content"]) for r in rows])
+
+    # -- Derived outcome state [opensrm-5lo1] --
+
+    def _with_derived(self, verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Overlay each verdict's outcome in effect and add its ``derived`` block.
+
+        verdict-wire-shape.md decision 2: an outcome is a child, never a
+        mutation, and core derives two values from a decision's children
+        on every read, so no reader joins:
+
+        - ``reversed``: at least one ``reverses`` relation names the verdict
+          (A1 §4.6 C2: further reversals do not count it again).
+        - the outcome in effect: of the verdict's outcome children, the one
+          with the latest timestamp, equal timestamps going to the one the
+          store received last (C3), i.e. the larger ``verdicts`` rowid.
+
+        An outcome child is a verdict naming this one by an ``outcome_of``
+        relation, or a legacy ``outcome_resolution`` child written by a core
+        before 5lo1, which names it only in ``parent_ids`` (lineage hop 1).
+        When any child exists, the returned ``outcome`` is the one in effect;
+        otherwise the stored outcome stands, including one an /override set
+        in place. Every returned verdict carries
+        ``derived = {"reversed", "outcome_in_effect_id"}``.
+
+        One batch of queries for the whole list, never one per verdict. The
+        stored rows are only read: each verdict, and each child content row
+        (one per target it resolves), is a fresh ``json.loads``, so no two
+        returned dicts share an outcome object.
+        """
+        ids = sorted({v["id"] for v in verdicts if isinstance(v.get("id"), str)})
+        reversed_ids: set[str] = set()
+        candidates: dict[str, dict[str, tuple[int, dict[str, Any]]]] = {}
+        if ids:
+            conn = self._get_conn()
+            id_list = json.dumps(ids)
+            reversed_ids = {
+                row["target_id"]
+                for row in conn.execute(
+                    "SELECT DISTINCT target_id FROM relations "
+                    "WHERE kind = 'reverses' "
+                    "AND target_id IN (SELECT value FROM json_each(?))",
+                    (id_list,),
+                )
+            }
+            rows = conn.execute(
+                """SELECT r.target_id AS target_id, v.id AS child_id,
+                          v.rowid AS received, v.content AS content
+                   FROM relations r JOIN verdicts v ON v.id = r.source_id
+                   WHERE r.kind = 'outcome_of'
+                     AND r.target_id IN (SELECT value FROM json_each(?))
+                   UNION
+                   SELECT l.ancestor_id, v.id, v.rowid, v.content
+                   FROM lineage l JOIN verdicts v ON v.id = l.descendant_id
+                   WHERE l.hop_distance = 1 AND v.type = 'outcome_resolution'
+                     AND l.ancestor_id IN (SELECT value FROM json_each(?))""",
+                (id_list, id_list),
+            ).fetchall()
+            for row in rows:
+                # Keyed by child id: a child found both ways counts once.
+                candidates.setdefault(row["target_id"], {})[row["child_id"]] = (
+                    row["received"],
+                    json.loads(row["content"]),
+                )
+
+        for verdict in verdicts:
+            vid = verdict.get("id")
+            children = candidates.get(vid, {}) if isinstance(vid, str) else {}
+            in_effect_id: str | None = None
+            if children:
+                in_effect_id = max(
+                    children,
+                    key=lambda cid: _receipt_key(children[cid][1], children[cid][0]),
+                )
+                verdict["outcome"] = _child_outcome(children[in_effect_id][1])
+            verdict["derived"] = {
+                "reversed": vid in reversed_ids,
+                "outcome_in_effect_id": in_effect_id,
+            }
+        return verdicts
 
     def relations_to(
         self, target_id: str, kinds: frozenset[str] | set[str] | None = None
@@ -1236,6 +1329,56 @@ class Store(VerdictStore):
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+def _child_timestamp(child: dict[str, Any]) -> datetime | None:
+    """An outcome child's Timestamp (C3) as an aware datetime, or None.
+
+    ``created_at`` is the wire name to_dict writes for Verdict.timestamp;
+    a null or absent one falls back to the legacy ``timestamp`` key, the
+    precedence common's from_dict applies. A naive value is read as UTC.
+    """
+    raw = child.get("created_at")
+    if raw is None:
+        raw = child.get("timestamp")
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+_NO_TIMESTAMP = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _receipt_key(child: dict[str, Any], received: int) -> tuple[bool, datetime, int]:
+    """Sort key for C3: latest timestamp, then latest receipt (rowid).
+
+    A child whose timestamp is missing or unparseable ranks below every
+    child that has one, and among such children receipt order decides.
+    """
+    ts = _child_timestamp(child)
+    return (ts is not None, ts or _NO_TIMESTAMP, received)
+
+
+def _child_outcome(child: dict[str, Any]) -> dict[str, Any]:
+    """The outcome an outcome child records.
+
+    Its ``outcome`` object when it carries one (the canonical child);
+    otherwise, for a legacy child written by a core before opensrm-5lo1,
+    one built from its top-level ``outcome_status`` and ``resolution``.
+    """
+    outcome = child.get("outcome")
+    if isinstance(outcome, dict):
+        return outcome
+    return {
+        "status": child.get("outcome_status"),
+        "resolution": child.get("resolution"),
+    }
 
 
 def _relation_from_entry(entry: Any) -> Relation:

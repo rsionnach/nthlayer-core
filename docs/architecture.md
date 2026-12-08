@@ -69,17 +69,45 @@ nthlayer-core/
 |--------|------|----------|
 | `POST` | `/verdicts` | 201 `{id}` \| 400 `envelope_invalid` (malformed CE envelope, envelope_version=null) \| 422 `verdict_invalid` (missing id/type/created_at; envelope_version=null for raw, "1.0" for unwrapped envelope) \| 409 duplicate. `+00:00` timezone offset in `created_after`/`created_before` URL-safe (+ decoded as space handled). |
 | `GET` | `/verdicts` | list; query params: `service`, `type`, `created_after`, `created_before`, `limit` (default 100). |
-| `GET` | `/verdicts/{verdict_id}` | dict \| 404 not_found. |
+| `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
-| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict with `parent_ids=[original_id]`; original never mutated. |
+| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate. |
 | `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — mutation-style; mutates original verdict's outcome in place (opensrm-jmy.18) \| 400 `decision_id_mismatch` \| 404 `verdict_not_found` \| 409 `conflict` (existing override differs) \| 422 `validation_error` (terminal status / schema failure). |
 
-`outcome_resolution` verdict fields: `id` (default
-`out-{original_id}`), `type="outcome_resolution"`, `service` (copied
-from original), `created_at` (now UTC), `parent_ids=[original_id]`,
-`chain_depth=original.chain_depth+1`, `pipeline_latency_ms`,
-`outcome_status` (default `"confirmed"`), `resolution`, `reasoning`.
+The `outcome_resolution` child is common's `to_dict` of a `Verdict`
+[opensrm-5lo1]: `id` (default `out-{original_id}`),
+`type="outcome_resolution"`, `created_at` (now UTC), producer
+`nthlayer-core`, subject `{type: custom, ref: original_id}`, judgment
+`{action: custom, confidence: 0.0, reasoning}`, `outcome = {status:
+outcome_status (default "confirmed"), resolution, closed_at: now}`,
+`relations = [{kind: outcome_of, id: original_id, target_kind: verdict}]`,
+`service` (copied from original), `chain_depth=original.chain_depth+1`,
+`pipeline_latency_ms`. For one release it also keeps
+`parent_ids=[original_id]` and the top-level `outcome_status`,
+`resolution` and `reasoning`, because learn and bench still read that
+legacy shape.
+
+**Derived outcome state on reads** [opensrm-5lo1, verdict-wire-shape.md
+decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
+`ancestors_of`, `descendants_of`, so `GET /verdicts`, `/verdicts/{id}`,
+`/ancestors`, `/descendants`) overlays, per verdict:
+
+- `outcome`: when the verdict has outcome children, the outcome of the one
+  in effect: latest timestamp (`created_at`, else legacy `timestamp`, as
+  aware datetimes, naive read as UTC; a missing or unparseable one ranks
+  lowest), equal timestamps to the larger `verdicts` rowid, i.e. received
+  last (A1 §4.6 C3). Outcome children are verdicts naming it by
+  `outcome_of` plus legacy direct (`lineage` hop 1) children of type
+  `outcome_resolution`, deduped. A legacy child's outcome is `{status:
+  outcome_status, resolution}`. With no children the stored outcome
+  stands, including one set in place by `/override`.
+- `derived = {reversed, outcome_in_effect_id}`: `reversed` is true when
+  any `reverses` relation names the verdict (C2, counted once).
+
+List reads derive the whole page in two queries. The stored row is never
+changed. `Store.get` (and so `apply_override_to_verdict`'s CAS) reads the
+stored verdict, not the derived one.
 
 ### Assessments
 
@@ -216,8 +244,9 @@ VerdictStore ABC methods (opensrm-jmy.18 B0 — used by
 
 - `put(verdict: Verdict) -> None` — serialises via `to_dict()` and
   writes; also populates lineage index.
-- `get(id: str) -> Verdict | None` — deserialises via `from_dict()`;
-  returns None if not found.
+- `get(id: str) -> Verdict | None` — deserialises the STORED verdict via
+  `from_dict()` (no derived overlay, so the override CAS compares the stored
+  outcome); returns None if not found.
 - `update_outcome(id, new_outcome, expected_status=None) -> Verdict` —
   CAS write. Raises `KeyError` if verdict not found; raises
   `OutcomeStatusMismatch` if `expected_status` is set and doesn't
@@ -246,7 +275,8 @@ Core-specific methods (not on the VerdictStore ABC):
   Raises `ValueError`, writing nothing, when `relations` is not absent,
   null, or a list of entries common's `Relation` accepts; `POST /verdicts`
   returns that as 422 `verdict_invalid` with `fields: ["relations"]`.
-- `get_verdict(id)` → `dict | None`.
+- `get_verdict(id)` → `dict | None` — with the derived outcome state
+  (above); `query_verdicts`, `ancestors_of` and `descendants_of` derive too.
 - `query_verdicts(*, service, verdict_type, created_after,
   created_before, limit=100, order="desc")` → `list[dict]` — ordered by
   `created_at` then `id`, newest first unless `order="asc"`; any other
@@ -386,6 +416,11 @@ Core-specific methods (not on the VerdictStore ABC):
   common's, indexing by kind, malformed relations (store and POST),
   retention by kind, the kept-set closure (TestRetentionClosure,
   opensrm-ck42), upgrade backfill from the released fixture.
+- `test_derived_outcome.py` (opensrm-5lo1) — which children count
+  (outcome_of, legacy parent_ids children, dedupe), C3 outcome in effect
+  (latest timestamp, rowid tie-break, offsets, naive as UTC), C2 reversed,
+  the overlay on every read surface, `Store.get` raw for the CAS, stored
+  rows unchanged, and the canonical /outcome child with its legacy mirror.
 - `test_store_verdictstore.py` (opensrm-jmy.18 B0) —
   TestStoreIsVerdictStore, TestPutAndGet,
   TestUpdateOutcomeUnconditional, TestUpdateOutcomeCAS (success /
