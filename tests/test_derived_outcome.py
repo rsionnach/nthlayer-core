@@ -204,6 +204,19 @@ class TestOutcomeChildren:
         got = store.get_verdict("d1")
         assert got["derived"]["outcome_in_effect_id"] == "c-later"
 
+    def test_relation_child_does_not_resolve_its_chain_parent(self, store):
+        """Ruling 3: a legacy child is one with no relation rows. A child
+        whose outcome_of names d1 resolves d1 only, even when its parent_ids
+        names another verdict."""
+        store.put_verdict(_decision("d1"))
+        store.put_verdict(_decision("p1"))
+        child = _child("c1", "d1", "outcome_of", ts=_at(10), status="incorrect")
+        child["parent_ids"] = ["p1"]
+        store.put_verdict(child)
+        assert {v: store.get_verdict(v)["derived"]["outcome_in_effect_id"] for v in ("d1", "p1")} == {
+            "d1": "c1", "p1": None}
+        assert store.get_verdict("p1")["outcome"]["status"] == "pending"
+
 
 # -- C3: which child is in effect --
 

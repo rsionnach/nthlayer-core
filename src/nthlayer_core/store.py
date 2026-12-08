@@ -692,7 +692,13 @@ class Store(VerdictStore):
                    SELECT l.ancestor_id, v.id, v.rowid, v.content
                    FROM lineage l JOIN verdicts v ON v.id = l.descendant_id
                    WHERE l.hop_distance = 1 AND v.type = 'outcome_resolution'
-                     AND l.ancestor_id IN (SELECT value FROM json_each(?))""",
+                     AND l.ancestor_id IN (SELECT value FROM json_each(?))
+                     -- Legacy means no outcome_of row: a child that names its
+                     -- decision by relation resolves that decision only.
+                     AND NOT EXISTS (
+                         SELECT 1 FROM relations r2
+                         WHERE r2.source_id = v.id AND r2.kind = 'outcome_of'
+                     )""",
                 (id_list, id_list),
             ).fetchall()
             for row in rows:
