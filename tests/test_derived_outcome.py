@@ -500,12 +500,25 @@ class TestUnparseableTimestamp:
         assert r.json()["derived"]["outcome_in_effect_id"] == "c-bad-2"
 
 
+_RECORDED_AT = datetime(2026, 12, 9, 12, 30, tzinfo=timezone.utc)
+
+
+class _FrozenClock(datetime):
+    """server.datetime with now() pinned, so the whole child can be compared."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return _RECORDED_AT if tz is not None else _RECORDED_AT.replace(tzinfo=None)
+
+
 class TestPostOutcome:
-    async def test_child_is_canonical_and_keeps_legacy_fields(self, client, store):
-        """Ruling 2: the child from_dict parses, names the original by
-        outcome_of, and for one release mirrors the legacy fields learn and
-        bench read."""
+    async def test_child_is_the_whole_expected_record(self, client, store, monkeypatch):
+        """Ruling 2: the stored child is exactly common's to_dict of the
+        resolution Verdict, plus the legacy fields learn and bench read for
+        one release. Compared whole, with the clock fixed, so no field the
+        handler writes can drift unasserted."""
         assert len(_LEGACY_MIRRORED) == 9
+        monkeypatch.setattr("nthlayer_core.server.datetime", _FrozenClock)
         store.put_verdict(_decision("d1"))
         r = await client.post(
             "/verdicts/d1/outcome",
@@ -515,32 +528,49 @@ class TestPostOutcome:
         assert r.status_code == 201
         assert r.json() == {"id": "out-d1"}
 
+        expected = to_dict(
+            Verdict(
+                id="out-d1",
+                version=1,
+                timestamp=_RECORDED_AT,
+                producer=Producer(system="nthlayer-core"),
+                subject=Subject(type="custom", ref="d1", summary="Outcome of verdict d1", service="pay"),
+                # Confidence 0.0 keeps a core-written resolution record out of
+                # any high-confidence sample.
+                judgment=Judgment(action="custom", confidence=0.0, reasoning="chargeback"),
+                outcome=Outcome(status="overridden", resolution="fraud", closed_at=_RECORDED_AT),
+                verdict_type="outcome_resolution",
+                pipeline_latency_ms=42,
+                chain_depth=1,
+                parent_ids=["d1"],
+                service="pay",
+                relations=[Relation(kind="outcome_of", id="d1", target_kind="verdict")],
+            )
+        )
+        expected |= {"outcome_status": "overridden", "resolution": "fraud", "reasoning": "chargeback"}
         stored = _stored_content(store, "out-d1")
-        parsed = from_dict(stored)
-        assert parsed.verdict_type == "outcome_resolution"
-        assert parsed.producer.system == "nthlayer-core"
-        assert parsed.subject.ref == "d1"
-        assert parsed.subject.service == "pay"
-        assert parsed.judgment.reasoning == "chargeback"
-        assert parsed.outcome.status == "overridden"
-        assert parsed.outcome.resolution == "fraud"
-        assert parsed.relations == [Relation(kind="outcome_of", id="d1", target_kind="verdict")]
-        # Confidence 0.0 keeps a core-written resolution record out of any
-        # high-confidence sample; the outcome is closed when it is recorded.
-        assert parsed.judgment.confidence == 0.0
-        assert parsed.outcome.closed_at is not None
+        assert stored == expected
         assert set(_LEGACY_MIRRORED) <= set(stored)
-        assert stored["type"] == "outcome_resolution"
-        assert stored["outcome_status"] == "overridden"
-        assert stored["resolution"] == "fraud"
-        assert stored["reasoning"] == "chargeback"
-        assert stored["parent_ids"] == ["d1"]
-        assert stored["chain_depth"] == 1
-        assert stored["pipeline_latency_ms"] == 42
-        assert stored["service"] == "pay"
+        assert from_dict(stored).relations == [Relation(kind="outcome_of", id="d1", target_kind="verdict")]
         assert store.relations_to("d1") == [
             {"source_id": "out-d1", "kind": "outcome_of", "target_id": "d1", "target_kind": "verdict"}
         ]
+
+    async def test_child_is_dated_now_for_c3(self, client, store):
+        """C3 ranks outcome children by timestamp, so the /outcome child must
+        carry the time it was recorded: it beats a child dated earlier and
+        loses to one dated later."""
+        store.put_verdict(_decision("d1"))
+        store.put_verdict(_child("c-past", "d1", "outcome_of", ts=datetime(2000, 1, 1, tzinfo=timezone.utc),
+                                 status="incorrect"))
+        before = datetime.now(timezone.utc)
+        assert (await client.post("/verdicts/d1/outcome", json={"outcome_status": "partial"})).status_code == 201
+        after = datetime.now(timezone.utc)
+        assert before <= datetime.fromisoformat(_stored_content(store, "out-d1")["created_at"]) <= after
+        assert (await client.get("/verdicts/d1")).json()["derived"]["outcome_in_effect_id"] == "out-d1"
+
+        store.put_verdict(_child("c-future", "d1", "outcome_of", ts=datetime(2999, 1, 1, tzinfo=timezone.utc)))
+        assert (await client.get("/verdicts/d1")).json()["derived"]["outcome_in_effect_id"] == "c-future"
 
     async def test_default_status_is_confirmed(self, client, store):
         """Ruling 2: body ``outcome_status`` defaults to ``confirmed``."""
