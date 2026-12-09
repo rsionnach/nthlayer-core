@@ -609,8 +609,23 @@ class TestConcurrency:
             another_writer_is_locked_out("insert")
             return _expected_child(current, _body())
 
-        assert store.record_override("d1", _override_for(_body()), build) == OVERRIDE_RECORDED
+        statements: list[str] = []
+        conn = store._get_conn()
+        conn.set_trace_callback(statements.append)
+        try:
+            assert store.record_override("d1", _override_for(_body()), build) == OVERRIDE_RECORDED
+        finally:
+            conn.set_trace_callback(None)
         assert probes == ["check", "insert"]
+        # One transaction, not two that each hold the lock at a probe: the
+        # verdict read and the child insert sit between the only BEGIN and
+        # the only COMMIT, with nothing ended in between.
+        ends = [i for i, st in enumerate(statements) if st.split()[0] in ("COMMIT", "ROLLBACK", "END")]
+        begins = [i for i, st in enumerate(statements) if st.startswith("BEGIN")]
+        assert begins == [0] and statements[0] == "BEGIN IMMEDIATE"
+        assert ends == [len(statements) - 1] and statements[-1] == "COMMIT"
+        assert statements[1].startswith("SELECT content FROM verdicts")
+        assert any(st.startswith("INSERT INTO verdicts") for st in statements)
 
     def test_store_level_not_found(self, store):
         def build(current):  # pragma: no cover - must not be called
