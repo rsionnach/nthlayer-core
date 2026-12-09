@@ -15,10 +15,15 @@ from the implementation:
 - The owner's rulings of 2026-12-08 on 5lo1: overlay ``outcome`` plus a
   ``derived = {reversed, outcome_in_effect_id}`` block on every verdict
   dict read (get_verdict, query_verdicts, ancestors_of, descendants_of);
-  ``Store.get`` stays raw for the override CAS; legacy children (direct
+  ``Store.get`` stays raw; legacy children (direct
   ``parent_ids`` children of type ``outcome_resolution``, no relation rows)
   count; children win over the stored outcome; with none, the stored
   outcome stands.
+- The owner's ruling 3 of 2026-12-09 on opensrm-9pz6: a verdict overridden
+  in place by a core before 9pz6 (stored ``outcome.status`` overridden)
+  reads ``reversed = true``, with no migration. Such a row is common's
+  ``to_dict`` of the verdict with that outcome, which is what common's
+  ``apply_override_to_verdict`` wrote through the removed update_outcome.
 
 Shapes: canonical verdicts are common's ``to_dict`` of a common ``Verdict``.
 The legacy child is the dict core's ``POST /verdicts/{id}/outcome`` built
@@ -294,19 +299,31 @@ class TestOutcomeInEffect:
         assert got["derived"] == {"reversed": False, "outcome_in_effect_id": None}
 
     def test_no_children_in_place_override_stands(self, store):
-        """Ruling 4: an outcome set in place by today's /override (CAS via
-        update_outcome) stands when there is no child."""
-        store.put_verdict(_decision("d1"))
-        store.update_outcome("d1", Outcome(status="overridden"), expected_status="pending")
-        assert store.get_verdict("d1")["outcome"]["status"] == "overridden"
+        """Ruling 4: an outcome a pre-9pz6 /override set in place stands
+        when there is no child; 9pz6 ruling 3: it reads reversed."""
+        store.put_verdict(_decision("d1", status="overridden"))
+        got = store.get_verdict("d1")
+        assert got["outcome"]["status"] == "overridden"
+        assert got["derived"] == {"reversed": True, "outcome_in_effect_id": None}
 
     def test_child_wins_over_in_place_override(self, store):
         """Ruling 4: children win. A child, whatever its Timestamp, is in
-        effect over an outcome mutated in place."""
-        store.put_verdict(_decision("d1"))
+        effect over an outcome mutated in place; the in-place override
+        still counts as a reversal (9pz6 ruling 3)."""
+        store.put_verdict(_decision("d1", status="overridden"))
         store.put_verdict(_child("c1", "d1", "outcome_of", ts=_at(1), status="confirmed"))
-        store.update_outcome("d1", Outcome(status="overridden"), expected_status="pending")
-        assert store.get_verdict("d1")["outcome"]["status"] == "confirmed"
+        got = store.get_verdict("d1")
+        assert got["outcome"]["status"] == "confirmed"
+        assert got["derived"] == {"reversed": True, "outcome_in_effect_id": "c1"}
+
+    def test_overridden_child_is_not_itself_reversed(self, store):
+        """9pz6 ruling 3 is about the overridden decision: a child that
+        stores status overridden about its target is not reversed itself."""
+        store.put_verdict(_decision("d1"))
+        store.put_verdict(_child("c1", "d1", "outcome_of", ts=_at(1), status="overridden"))
+        store.put_verdict(_child("r1", "d1", "reverses", ts=_at(2), status="overridden"))
+        assert store.get_verdict("c1")["derived"]["reversed"] is False
+        assert store.get_verdict("r1")["derived"]["reversed"] is False
 
 
 # -- C2: reversed --
@@ -401,20 +418,11 @@ class TestReadSurfaces:
         assert desc["mid"]["derived"] == {"reversed": True, "outcome_in_effect_id": "out-mid"}
 
     def test_store_get_stays_raw(self, store):
-        """Ruling 1: Store.get feeds the override CAS, so it returns the
-        stored outcome, never the one in effect."""
+        """Ruling 1, 9pz6 ruling 4: Store.get returns the stored outcome,
+        never the one in effect."""
         store.put_verdict(_decision("d1"))
         store.put_verdict(_child("c1", "d1", "outcome_of", ts=_at(10), status="overridden"))
         assert store.get("d1").outcome.status == "pending"
-
-    def test_override_cas_compares_the_stored_outcome(self, store):
-        """Ruling 1: a CAS expecting the stored ``pending`` succeeds although
-        the outcome in effect reads ``overridden``."""
-        store.put_verdict(_decision("d1"))
-        store.put_verdict(_child("c1", "d1", "outcome_of", ts=_at(10), status="overridden"))
-        updated = store.update_outcome("d1", Outcome(status="confirmed"), expected_status="pending")
-        assert updated.outcome.status == "confirmed"
-        assert _stored_content(store, "d1")["outcome"]["status"] == "confirmed"
 
     def test_stored_row_unchanged_by_reads(self, store):
         """Ruling 1: the stored row is never changed by a derived read."""

@@ -18,7 +18,7 @@ Python ≥3.11, `uv`-managed. Starlette + Uvicorn ASGI runtime.
 ## Hard rules
 
 These are load-bearing — wrong-side mistakes either corrupt the
-verdict chain, leak SQLite internals, break the override CAS
+verdict chain, leak SQLite internals, break the one-override-wins
 contract, or violate the "core is the only writer" invariant.
 
 1. **Single writer.** The core process is the only thing that opens
@@ -27,35 +27,45 @@ contract, or violate the "core is the only writer" invariant.
    second writer (e.g. a CLI tool that mutates verdicts) — if such
    a tool is needed, route it through this API.
 
-2. **Verdicts are immutable; outcomes go through one of two paths.**
-   - **Lineage-style** (`POST /verdicts/{id}/outcome`) creates a NEW
-     `outcome_resolution` verdict in common's `to_dict` shape, naming the
-     original by an `outcome_of` relation (and, for one release, also in
-     `parent_ids` with the legacy top-level `outcome_status`, `resolution`,
-     `reasoning` that learn and bench read); the original is never mutated.
-     This is the canonical path (verdict-wire-shape.md decision 2).
+2. **Verdicts are immutable; outcomes and overrides are children.** No
+   path writes a stored verdict in place (opensrm-9pz6 removed the last
+   one, `Store.update_outcome`, which now only raises because common's
+   VerdictStore ABC declares it). Two paths write children, both built by
+   `_child_of` in common's `to_dict` shape with, for one release, the
+   legacy `parent_ids=[original]` and top-level `outcome_status`,
+   `resolution`, `reasoning` that learn and bench read:
+   - **Outcome** (`POST /verdicts/{id}/outcome`) writes an
+     `outcome_resolution` child naming the original by an `outcome_of`
+     relation (verdict-wire-shape.md decision 2).
+   - **Override** (`POST /verdicts/{id}/override`, the override-adapter
+     sidecar's path) writes ONE child `override-<id>` naming the original by
+     both `reverses` and `outcome_of`, outcome `overridden` carrying the
+     Override, timestamped at the event's own time (A1 §4.6: an override is
+     an `nthlayer.reversal`, C2/C3 rank on it).
    - **Reads derive, never write** (opensrm-5lo1). `get_verdict`,
      `query_verdicts`, `ancestors_of` and `descendants_of` return each
      verdict's outcome in effect (latest outcome child by timestamp, ties to
      the later rowid, A1 §4.6 C3; legacy `parent_ids` children of type
      `outcome_resolution` with no `outcome_of` relation count) and a
-     `derived` block `{reversed, outcome_in_effect_id}` (C2). `Store.get` stays RAW: it feeds the
-     override CAS, which must compare against the stored outcome. Do not
-     route it through the derived read, and do not persist derived state.
-   - **Mutation-style** (`POST /verdicts/{id}/override`, opensrm-jmy.18)
-     mutates the original verdict's `outcome` field in place via
-     `Store.update_outcome` with CAS. Used by the override adapter
-     sidecar — never called from user code or other workers.
-   - Do not add a third path. Do not add `PUT/PATCH /verdicts/{id}`.
+     `derived` block `{reversed, outcome_in_effect_id}` (C2). `reversed` is
+     also true for a legacy row a pre-9pz6 `/override` mutated in place
+     (stored `outcome.status` `overridden`, the row naming nothing by
+     `outcome_of`/`reverses`); no migration. `Store.get` stays RAW: it is
+     the VerdictStore round-trip of what was written under an id; no write
+     path decides on it. Do not persist derived state.
+   - Do not add an in-place path. Do not add `PUT/PATCH /verdicts/{id}`.
 
-3. **CAS predicate treats missing-outcome as pending.** The
-   `update_outcome` SQL uses `IFNULL(json_extract(content,
-   '$.outcome.status'), 'pending')` so a verdict whose `content`
-   blob omits the `outcome` field accepts a CAS with
-   `expected_status='pending'`. This is pinned by
-   `test_store_verdictstore.py::test_cas_with_expected_pending_against_missing_outcome_succeeds`.
-   Do not rewrite the predicate to require an explicit
-   `outcome.status` field — that would break legacy verdict data.
+3. **One override wins, decided on the derived read in one transaction.**
+   `Store.record_override` holds a `BEGIN IMMEDIATE` write lock from the
+   first read to the insert: an already-reversed verdict (a `reverses`
+   child, or a legacy in-place override) answers 200 to an identical
+   replay (common's `Override` equality, timestamp included) and 409 to a
+   different one, writing nothing; an outcome in effect outside common's
+   `_OPEN_FOR_OVERRIDE` is 422; otherwise the child is written. The
+   deterministic child id `override-<id>` backs this up: a duplicate-id
+   insert is 409. A verdict with no `outcome` reads pending (common's
+   `from_dict` default), so legacy data stays overridable. Pinned by
+   `tests/test_override_child.py`. Do not split the check from the write.
 
 4. **CloudEvents envelope auto-detect, distinct error codes per route.**
    Body with top-level `specversion` → unwrap envelope before
@@ -81,14 +91,17 @@ contract, or violate the "core is the only writer" invariant.
    directly in responses — they leak schema and path info.
 
 6. **Override handler applies privacy at the sidecar boundary.**
-   `post_verdict_override` calls `apply_override_to_verdict` with
-   `pre_redacted=True` — the override-adapter sidecar is the only
+   `post_verdict_override` builds the Override with common's
+   `_build_override` under `OVERRIDE_PRIVACY` (`pre_redacted=True`,
+   `exclude_reason=False`) — the override-adapter sidecar is the only
    privacy boundary; core trusts the wire. Do not re-hash here. Do
    not weaken to `pre_redacted=False` "just in case."
 
-7. **`decision_id_mismatch` guard.** Path `verdict_id` and body
-   `decision_id` must match on `POST /verdicts/{id}/override` —
-   mismatch returns 400. Do not silently prefer one over the other.
+7. **`decision_id_mismatch` guard.** On `POST /verdicts/{id}/override` the
+   path is the verdict id; the body's `decision_id` must equal that
+   verdict's stored `decision_id` when it has one, else the verdict id
+   (back-compat). Mismatch returns 400 (ruling 2026-12-08). Lookup by
+   decision id alone is opensrm-vmnc, not this route.
 
 8. **Test discipline.** Tests use real `Store(tmp_path)`, not a
    MemoryStore mock — same rule as the rest of the ecosystem

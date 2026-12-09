@@ -13,23 +13,27 @@ import json
 import re
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import structlog
+# Private in common, imported deliberately: which outcomes an override may
+# replace stays common's rule, as it was for the in-place path (opensrm-9pz6).
+from nthlayer_common.overrides.ingestion import _OPEN_FOR_OVERRIDE
 from nthlayer_common.verdicts.models import (
     RELATION_KINDS_RETAINING_TARGET,
     AccuracyReport,
     Outcome,
+    Override,
     Relation,
     Verdict,
 )
 from nthlayer_common.verdicts.serialise import from_dict, to_dict
 from nthlayer_common.verdicts.store import (
     AccuracyFilter,
-    OutcomeStatusMismatch,
     VerdictFilter,
     VerdictStore,
 )
@@ -304,8 +308,9 @@ class Store(VerdictStore):
             raise
 
     # -- VerdictStore ABC implementation (opensrm-jmy.18 B0) --
-    # These methods satisfy the VerdictStore interface used by
-    # apply_override_to_verdict and other nthlayer-common callers.
+    # These methods satisfy the VerdictStore interface nthlayer-common
+    # callers take. Core's own /override no longer goes through it
+    # (opensrm-9pz6: record_override, below).
     # They delegate to or wrap the existing dict-based verdict methods.
 
     def put(self, verdict: Verdict) -> None:
@@ -315,10 +320,13 @@ class Store(VerdictStore):
     def get(self, verdict_id: str) -> Verdict | None:
         """Implement VerdictStore.get: the STORED verdict, deserialised.
 
-        Raw, not derived [opensrm-5lo1]: apply_override_to_verdict reads the
-        verdict here and compare-and-swaps against the outcome it sees, and
-        update_outcome's CAS predicate tests the stored ``outcome.status``.
-        Handing it the outcome in effect would make the two disagree.
+        Raw, not derived [opensrm-5lo1, opensrm-9pz6]: it answers "what was
+        written under this id", which is what a VerdictStore caller holding
+        a ``Verdict`` round-trips (put then get returns what was put). The
+        outcome in effect is a read-time view over the verdict's children;
+        callers that want it use get_verdict. Nothing in core's write paths
+        reads it any longer: /override decides on the derived read inside
+        record_override's transaction.
         """
         d = self._get_stored_verdict(verdict_id)
         if d is None:
@@ -379,69 +387,16 @@ class Store(VerdictStore):
         *,
         expected_status: str | None = None,
     ) -> Verdict:
-        """Implement VerdictStore.update_outcome with CAS support.
+        """Not implemented: core never changes a stored verdict [opensrm-9pz6].
 
-        CAS via ``json_extract(content, '$.outcome.status')`` with IFNULL
-        coalescing so that verdicts stored without an explicit outcome.status
-        are treated as 'pending' (the dataclass default).
+        An outcome is a child verdict (/outcome), and so is an override
+        (/override, record_override). The method exists only because the
+        VerdictStore ABC declares it abstract.
         """
-        conn = self._get_conn()
-        row = conn.execute(
-            "SELECT content FROM verdicts WHERE id = ?",
-            (verdict_id,),
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Verdict {verdict_id} not found")
-
-        # Deserialise the full content blob — get_verdict returns exactly
-        # json.loads(row["content"]), which is what from_dict expects.
-        content_dict = json.loads(row["content"])
-        verdict = from_dict(content_dict)
-        verdict.outcome = outcome
-
-        new_content = json.dumps(to_dict(verdict))
-
-        if expected_status is None:
-            # Unconditional last-writer-wins (mirrors SQLiteVerdictStore).
-            conn.execute(
-                "UPDATE verdicts SET content = ? WHERE id = ?",
-                (new_content, verdict_id),
-            )
-            conn.commit()
-            return verdict
-
-        # CAS path: cheap pre-check on the value we just read.
-        current_outcome = content_dict.get("outcome") or {}
-        current_status = current_outcome.get("status", "pending")
-        if current_status != expected_status:
-            raise OutcomeStatusMismatch(
-                f"Verdict {verdict_id}: outcome.status is {current_status!r}, "
-                f"expected {expected_status!r}"
-            )
-
-        # Conditional UPDATE: only succeeds if outcome.status still matches.
-        # IFNULL coalesces absent outcome.status to 'pending' (dataclass default).
-        cursor = conn.execute(
-            "UPDATE verdicts SET content = ? "
-            "WHERE id = ? "
-            "AND IFNULL(json_extract(content, '$.outcome.status'), 'pending') "
-            "= IFNULL(?, 'pending')",
-            (new_content, verdict_id, expected_status),
+        raise NotImplementedError(
+            "Store does not update outcomes in place: an outcome or override "
+            "is recorded as a child verdict (opensrm-9pz6)."
         )
-        conn.commit()
-        if cursor.rowcount == 0:
-            # CAS lost — a concurrent writer transitioned the verdict.
-            after = conn.execute(
-                "SELECT json_extract(content, '$.outcome.status') AS s "
-                "FROM verdicts WHERE id = ?",
-                (verdict_id,),
-            ).fetchone()
-            current = after["s"] if after else "<deleted>"
-            raise OutcomeStatusMismatch(
-                f"Verdict {verdict_id}: outcome.status raced to {current!r}, "
-                f"expected {expected_status!r}"
-            )
-        return verdict
 
     def accuracy(self, criteria: AccuracyFilter) -> AccuracyReport:
         """Not implemented: Store's content-blob schema lacks the required columns.
@@ -491,30 +446,37 @@ class Store(VerdictStore):
         common's Relation accepts: a relation that cannot be indexed would
         silently fail to keep its target alive under retention.
         """
+        relations = parse_relations(verdict.get("relations"))
+        with self.write_transaction() as conn:
+            self._insert_verdict(conn, verdict, relations)
+        return verdict["id"]
+
+    def _insert_verdict(
+        self, conn: sqlite3.Connection, verdict: dict[str, Any], relations: list[Relation]
+    ) -> None:
+        """Insert one verdict row and index its lineage and relations, inside
+        the caller's write transaction. sqlite3.IntegrityError on a duplicate
+        id, with nothing of this verdict written."""
         vid = verdict["id"]
         parent_ids = verdict.get("parent_ids", [])
-        relations = parse_relations(verdict.get("relations"))
-
-        with self.write_transaction() as conn:
-            conn.execute(
-                """INSERT INTO verdicts (id, type, service, created_at,
-                   pipeline_latency_ms, chain_depth, parent_ids, content)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    vid,
-                    verdict["type"],
-                    verdict.get("service"),
-                    verdict["created_at"],
-                    verdict.get("pipeline_latency_ms"),
-                    verdict.get("chain_depth", 0),
-                    json.dumps(parent_ids) if parent_ids else "[]",
-                    json.dumps(verdict),
-                ),
-            )
-            self._populate_lineage(conn, vid, parent_ids)
-            for relation in relations:
-                _insert_relation(conn, vid, relation)
-        return vid
+        conn.execute(
+            """INSERT INTO verdicts (id, type, service, created_at,
+               pipeline_latency_ms, chain_depth, parent_ids, content)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                vid,
+                verdict["type"],
+                verdict.get("service"),
+                verdict["created_at"],
+                verdict.get("pipeline_latency_ms"),
+                verdict.get("chain_depth", 0),
+                json.dumps(parent_ids) if parent_ids else "[]",
+                json.dumps(verdict),
+            ),
+        )
+        self._populate_lineage(conn, vid, parent_ids)
+        for relation in relations:
+            _insert_relation(conn, vid, relation)
 
     def _populate_lineage(
         self, conn: sqlite3.Connection, descendant_id: str, parent_ids: list[str]
@@ -649,7 +611,12 @@ class Store(VerdictStore):
         on every read, so no reader joins:
 
         - ``reversed``: at least one ``reverses`` relation names the verdict
-          (A1 §4.6 C2: further reversals do not count it again).
+          (A1 §4.6 C2: further reversals do not count it again), or the
+          verdict was overridden in place by a core before opensrm-9pz6:
+          its stored ``outcome.status`` is ``overridden`` and it is itself
+          no child, i.e. names nothing by ``outcome_of`` or ``reverses``
+          (an override child stores that status about its target, not
+          about itself). No migration: the stored row is the record.
         - the outcome in effect: of the verdict's outcome children, the one
           with the latest timestamp, equal timestamps going to the one the
           store received last (C3), i.e. the larger ``verdicts`` rowid.
@@ -658,8 +625,8 @@ class Store(VerdictStore):
         relation, or a legacy ``outcome_resolution`` child written by a core
         before 5lo1, which names it only in ``parent_ids`` (lineage hop 1).
         When any child exists, the returned ``outcome`` is the one in effect;
-        otherwise the stored outcome stands, including one an /override set
-        in place. Every returned verdict carries
+        otherwise the stored outcome stands, including one a pre-9pz6
+        /override set in place. Every returned verdict carries
         ``derived = {"reversed", "outcome_in_effect_id"}``.
 
         One batch of queries for the whole list, never one per verdict. The
@@ -682,6 +649,7 @@ class Store(VerdictStore):
                     (id_list,),
                 )
             }
+            reversed_ids |= _overridden_in_place(conn, verdicts)
             rows = conn.execute(
                 """SELECT r.target_id AS target_id, v.id AS child_id,
                           v.rowid AS received, v.content AS content
@@ -746,6 +714,83 @@ class Store(VerdictStore):
             params.extend(ordered)
         sql += " ORDER BY source_id, kind"
         return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+    # -- Overrides [opensrm-9pz6] --
+
+    def record_override(
+        self,
+        verdict_id: str,
+        override: Override,
+        build_child: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> str:
+        """Record an override of ``verdict_id`` as a child, or say why not.
+
+        One BEGIN IMMEDIATE transaction holds the write lock from the first
+        read to the insert, so the check and the write cannot interleave with
+        another writer's: of two different overrides of one verdict, the
+        second to take the lock sees the first's ``reverses`` child and gets
+        OVERRIDE_CONFLICT. The stored verdict is never changed.
+
+        In order:
+
+        - OVERRIDE_NOT_FOUND: no verdict has the id.
+        - The verdict is already overridden (what reads derive as
+          ``reversed``: a ``reverses`` relation names it, or a pre-9pz6
+          /override set its outcome in place): OVERRIDE_REPLAYED when
+          ``override`` equals the Override one of those records carries
+          (dataclass equality, as common's apply_override_to_verdict
+          compares, so the timestamp counts), else OVERRIDE_CONFLICT.
+          Nothing is written either way.
+        - OVERRIDE_NOT_OPEN: the outcome in effect (the derived read; a
+          verdict with no ``outcome`` reads pending, as common's from_dict
+          does) is not in common's ``_OPEN_FOR_OVERRIDE``.
+        - Otherwise ``build_child`` is called with the derived read of the
+          verdict and its result is inserted: OVERRIDE_RECORDED. A child id
+          that already exists is OVERRIDE_CONFLICT, nothing written.
+        """
+        with self.write_transaction() as conn:
+            stored = self._get_stored_verdict(verdict_id)
+            if stored is None:
+                return OVERRIDE_NOT_FOUND
+            recorded = self._recorded_overrides(conn, verdict_id, stored)
+            if recorded is not None:
+                return OVERRIDE_REPLAYED if override in recorded else OVERRIDE_CONFLICT
+            current = self._with_derived([stored])[0]
+            if _outcome_status(current) not in _OPEN_FOR_OVERRIDE:
+                return OVERRIDE_NOT_OPEN
+            child = build_child(current)
+            relations = parse_relations(child.get("relations"))
+            try:
+                self._insert_verdict(conn, child, relations)
+            except sqlite3.IntegrityError:
+                return OVERRIDE_CONFLICT
+        return OVERRIDE_RECORDED
+
+    def _recorded_overrides(
+        self, conn: sqlite3.Connection, verdict_id: str, stored: dict[str, Any]
+    ) -> list[Override | None] | None:
+        """The overrides already on record for a verdict, or None if it has
+        none, by the rule _with_derived reads ``reversed`` with.
+
+        One entry per ``reverses`` child (its ``outcome.override``; None when
+        it carries none or its source row is gone) and one for an in-place
+        override (the stored ``outcome.override``). Reads ``stored`` before
+        any overlay.
+        """
+        rows = conn.execute(
+            "SELECT v.content AS content FROM relations r "
+            "LEFT JOIN verdicts v ON v.id = r.source_id "
+            "WHERE r.kind = 'reverses' AND r.target_id = ? "
+            "ORDER BY r.source_id",
+            (verdict_id,),
+        ).fetchall()
+        recorded: list[Override | None] = [
+            _override_on(json.loads(row["content"])) if row["content"] is not None else None
+            for row in rows
+        ]
+        if _overridden_in_place(conn, [stored]):
+            recorded.append(_override_on(stored))
+        return recorded or None
 
     # -- Assessment operations --
 
@@ -1336,6 +1381,85 @@ class Store(VerdictStore):
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+
+# record_override's results [opensrm-9pz6].
+OVERRIDE_RECORDED = "recorded"
+OVERRIDE_REPLAYED = "replayed"
+OVERRIDE_CONFLICT = "conflict"
+OVERRIDE_NOT_OPEN = "not_open"
+OVERRIDE_NOT_FOUND = "not_found"
+
+
+def _outcome_status(verdict: dict[str, Any]) -> Any:
+    """The status of a verdict dict's ``outcome``, read as common's from_dict
+    reads it: no ``outcome`` (or no ``status`` in it) is ``pending``. An
+    ``outcome`` that is not a mapping has no status: None."""
+    outcome = verdict.get("outcome", {})
+    if not isinstance(outcome, dict):
+        return None
+    return outcome.get("status", "pending")
+
+
+def _override_on(verdict: dict[str, Any]) -> Override | None:
+    """``outcome.override`` of a stored verdict dict as common's Override,
+    field for field as from_dict builds it; None when there is none or it
+    does not parse (so it equals no incoming override)."""
+    outcome = verdict.get("outcome")
+    raw = outcome.get("override") if isinstance(outcome, dict) else None
+    if not isinstance(raw, dict) or not raw:
+        return None
+    at = raw.get("at")
+    if at is not None:
+        try:
+            at = datetime.fromisoformat(at)
+        except (TypeError, ValueError):
+            return None
+    return Override(
+        by=raw.get("by"),
+        at=at,
+        action=raw.get("action"),
+        reasoning=raw.get("reasoning"),
+        original_action=raw.get("original_action"),
+        confidence_at_decision=raw.get("confidence_at_decision"),
+        source_system=raw.get("source_system"),
+    )
+
+
+def _stored_status_overridden(verdict: dict[str, Any]) -> bool:
+    outcome = verdict.get("outcome")
+    return isinstance(outcome, dict) and outcome.get("status") == "overridden"
+
+
+def _overridden_in_place(
+    conn: sqlite3.Connection, verdicts: list[dict[str, Any]]
+) -> set[str]:
+    """Ids of the verdicts a pre-9pz6 /override mutated in place.
+
+    Stored ``outcome.status`` is ``overridden`` and the verdict names no
+    other by ``outcome_of`` or ``reverses``: a child carrying that status
+    records an outcome of its target and is not itself reversed. Reads the
+    stored outcome, so call it before the outcome in effect is overlaid.
+    """
+    ids = sorted(
+        {
+            v["id"]
+            for v in verdicts
+            if isinstance(v.get("id"), str) and _stored_status_overridden(v)
+        }
+    )
+    if not ids:
+        return set()
+    children = {
+        row["source_id"]
+        for row in conn.execute(
+            "SELECT DISTINCT source_id FROM relations "
+            "WHERE kind IN ('outcome_of', 'reverses') "
+            "AND source_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        )
+    }
+    return set(ids) - children
 
 
 def _child_timestamp(child: dict[str, Any]) -> datetime | None:

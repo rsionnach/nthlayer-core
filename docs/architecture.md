@@ -40,15 +40,17 @@ nthlayer-core/
                   # SQLite strings leak, opensrm-9uow.1).
                   # TestStoreErrorOpacity (3 tests in test_api.py)
                   # validates opacity.
-                  # post_verdict_override handler (opensrm-jmy.18):
-                  # mutation-style POST /verdicts/{verdict_id}/override
-                  # — coerces ISO timestamp string to datetime, calls
-                  # apply_override_to_verdict with pre_redacted=True
-                  # (privacy applied once at sidecar boundary), returns
-                  # 200 {id, status:"overridden"} / 404 verdict_not_found
-                  # / 409 conflict / 422 validation_error / 400
-                  # decision_id_mismatch (path vs body decision_id
-                  # mismatch guard).
+                  # post_verdict_override handler (opensrm-9pz6):
+                  # POST /verdicts/{verdict_id}/override records ONE
+                  # child override-<id> (reverses + outcome_of,
+                  # outcome overridden) via Store.record_override;
+                  # Override built by common's _build_override with
+                  # pre_redacted=True (privacy applied once at the
+                  # sidecar boundary); returns 200 {id,
+                  # status:"overridden"} / 404 verdict_not_found / 409
+                  # conflict / 422 validation_error / 400
+                  # decision_id_mismatch (body vs the stored
+                  # decision_id, else the verdict id).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
                   # 11-table schema v1.6.0, WAL mode.
@@ -73,7 +75,7 @@ nthlayer-core/
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
 | `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate. |
-| `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — mutation-style; mutates original verdict's outcome in place (opensrm-jmy.18); reads show it only while the verdict has no outcome children (opensrm-5lo1, until opensrm-9pz6) \| 400 `decision_id_mismatch` \| 404 `verdict_not_found` \| 409 `conflict` (existing override differs) \| 422 `validation_error` (terminal status / schema failure). |
+| `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `validation_error` (outcome in effect not pending / schema failure). |
 
 The `outcome_resolution` child is common's `to_dict` of a `Verdict`
 [opensrm-5lo1]: `id` (default `out-{original_id}`),
@@ -88,6 +90,22 @@ outcome_status (default "confirmed"), resolution, closed_at: now}`,
 `resolution` and `reasoning`, because learn and bench still read that
 legacy shape.
 
+The override child [opensrm-9pz6] is built by the same `_child_of`, so it
+has the same shape and legacy mirror, with: `id = override-{original_id}`;
+`created_at` and `outcome.closed_at` = the event's `timestamp` (the
+reversal's own time, which C3 ranks on); subject summary `Override of
+verdict {id}`; judgment `reasoning` = the event's `reason`; `outcome =
+{status: overridden, resolution: <resolution of the outcome in effect>,
+override: <common's _build_override, pre_redacted=True,
+exclude_reason=False>}`; `relations = [{reverses, id}, {outcome_of,
+id}]`; `type = outcome_resolution` (common's `VALID_VERDICT_TYPES` has no
+reversal type). `Store.record_override` checks and writes in one
+`BEGIN IMMEDIATE` transaction, on the derived read: already reversed →
+identical `Override` (common's equality) 200 / else 409; outcome in effect
+not in common's `_OPEN_FOR_OVERRIDE` → 422; else the child is inserted
+(a duplicate id → 409). So of two concurrent different overrides one
+lands and the other gets 409.
+
 **Derived outcome state on reads** [opensrm-5lo1, verdict-wire-shape.md
 decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
 `ancestors_of`, `descendants_of`, so `GET /verdicts`, `/verdicts/{id}`,
@@ -101,13 +119,16 @@ decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
   direct (`lineage` hop 1) children of type `outcome_resolution` that
   carry no `outcome_of` relation (other relation kinds do not matter).
   A legacy child's outcome is `{status: outcome_status, resolution}`. With no children the stored outcome
-  stands, including one set in place by `/override`.
+  stands, including one a pre-9pz6 `/override` set in place.
 - `derived = {reversed, outcome_in_effect_id}`: `reversed` is true when
-  any `reverses` relation names the verdict (C2, counted once).
+  any `reverses` relation names the verdict (C2, counted once), so after
+  `/override`; and for a legacy row a pre-9pz6 `/override` mutated in place
+  (stored `outcome.status` `overridden`, the row itself naming nothing by
+  `outcome_of` or `reverses`), with no migration [opensrm-9pz6].
 
-List reads derive the whole page in two queries. The stored row is never
-changed. `Store.get` (and so `apply_override_to_verdict`'s CAS) reads the
-stored verdict, not the derived one.
+List reads derive the whole page in a few batched queries. The stored row
+is never changed. `Store.get` reads the stored verdict, not the derived
+one: it is the VerdictStore round-trip of what was written.
 
 ### Assessments
 
@@ -239,23 +260,16 @@ Workers and bench access via the HTTP API — never directly.
 
 ### Public API (`Store`)
 
-VerdictStore ABC methods (opensrm-jmy.18 B0 — used by
-`apply_override_to_verdict` and other nthlayer-common callers):
+VerdictStore ABC methods (opensrm-jmy.18 B0 — for nthlayer-common callers
+that take a VerdictStore):
 
 - `put(verdict: Verdict) -> None` — serialises via `to_dict()` and
   writes; also populates lineage index.
 - `get(id: str) -> Verdict | None` — deserialises the STORED verdict via
-  `from_dict()` (no derived overlay, so the override CAS compares the stored
-  outcome); returns None if not found.
-- `update_outcome(id, new_outcome, expected_status=None) -> Verdict` —
-  CAS write. Raises `KeyError` if verdict not found; raises
-  `OutcomeStatusMismatch` if `expected_status` is set and doesn't
-  match current status; returns the updated `Verdict`. **CAS
-  predicate** uses `IFNULL(json_extract(content, '$.outcome.status'),
-  'pending')` so a verdict whose `content` blob omits the `outcome`
-  field entirely is treated as `status='pending'` and accepts a CAS
-  with `expected_status='pending'`. Pinned by
-  `test_store_verdictstore.py::test_cas_with_expected_pending_against_missing_outcome_succeeds`.
+  `from_dict()` (no derived overlay: what was written under the id);
+  returns None if not found.
+- `update_outcome(...)` raises `NotImplementedError` [opensrm-9pz6]: no
+  verdict is changed in place; the ABC declares it abstract, so it exists.
 - `query(filter: VerdictFilter) -> list[Verdict]` — maps
   `subject_service`→service, `subject_type`→verdict_type,
   `from_time`/`to_time`→created_after/created_before, `limit` to SQL;
@@ -266,7 +280,8 @@ VerdictStore ABC methods (opensrm-jmy.18 B0 — used by
   (ancestors), `"down"` (descendants), `"both"`; raises `ValueError`
   on unknown direction.
 - `accuracy()` / `expire()` raise `NotImplementedError` — schema
-  unification tracked in opensrm-jmy.20.
+  unification tracked in opensrm-jmy.20. Common's `resolve()` calls
+  `update_outcome`, so it raises too.
 
 Core-specific methods (not on the VerdictStore ABC):
 
@@ -292,6 +307,11 @@ Core-specific methods (not on the VerdictStore ABC):
   optionally only of `kinds`; ordered by `source_id`, `kind`. No HTTP
   route yet: its first consumers are core's own outcome and override
   paths (opensrm-5lo1, opensrm-9pz6).
+- `record_override(verdict_id, override, build_child)` → one of
+  `OVERRIDE_RECORDED` / `OVERRIDE_REPLAYED` / `OVERRIDE_CONFLICT` /
+  `OVERRIDE_NOT_OPEN` / `OVERRIDE_NOT_FOUND` [opensrm-9pz6] — the check
+  and the insert of `/override`, in one `BEGIN IMMEDIATE` transaction
+  (see the override child above). `build_child` gets the derived read.
 - `put_assessment` / `get_assessment` / `query_assessments`.
 - `put_case(case)` → `str`; `get_case(id)` → `dict | None`;
   `query_cases(*, state, priority, service, limit=100)` →
@@ -394,17 +414,19 @@ Core-specific methods (not on the VerdictStore ABC):
   create_without_related_verdict, missing_*→422), TestGetSuppressions
   (query_all, filter_by_component, filter_by_time_range, empty_result,
   suppression_contains_all_fields).
-- `test_api_overrides.py` (opensrm-jmy.18) — 8 async tests:
-  happy_path_returns_200_and_mutates_outcome,
-  idempotent_reapply_returns_200, verdict_not_found_returns_404,
-  decision_id_mismatch_returns_400, schema_failure_returns_422
-  (missing corrected_action), conflict_with_existing_returns_409,
-  terminal_status_returns_422 (confirmed verdict),
-  override_persists_to_real_sqlite_store (B3 — real Store not
-  MemoryStore; verifies fresh-read persistence + idempotent re-apply +
-  CAS conflict). Uses `Store.put(Verdict)` + `Store.get(id)` ABC
-  methods. `pre_redacted=True` means reviewer stored plaintext in
-  `outcome.override.by`.
+- `test_api_overrides.py` (opensrm-jmy.18, updated for opensrm-9pz6) —
+  8 async tests of the route's status contract: happy path records the
+  child, idempotent re-apply, 404, decision_id mismatch 400, schema 422,
+  conflict 409, terminal status 422, end-to-end persistence on a real
+  Store. `pre_redacted=True` means the reviewer is stored plaintext in the
+  child's `outcome.override.by`.
+- `test_override_child.py` (opensrm-9pz6) — the whole stored child vs the
+  expected `to_dict` record and legacy mirror under a frozen clock, the
+  original unchanged, derived reads (`reversed`, outcome in effect), replay
+  200 / 409 per field with nothing written, legacy in-place rows, 422 on
+  the derived outcome, non-canonical verdicts, decision_id with and
+  without a stored one, the concurrent race (two threads, one wins),
+  `relations_to`, and retention keeping the original.
 - `test_api_manifests.py` — TestGetManifests (list_all,
   expected_fields, slo_includes_judgment_type), TestGetManifest
   (get_existing, get_nonexistent → 404), TestManifestsReload (new /
@@ -419,12 +441,13 @@ Core-specific methods (not on the VerdictStore ABC):
 - `test_derived_outcome.py` (opensrm-5lo1) — which children count
   (outcome_of, legacy parent_ids children, dedupe), C3 outcome in effect
   (latest timestamp, rowid tie-break, offsets, naive as UTC), C2 reversed,
-  the overlay on every read surface, `Store.get` raw for the CAS, stored
+  the overlay on every read surface, `Store.get` raw, legacy in-place
+  overrides read reversed, stored
   rows unchanged, and the canonical /outcome child with its legacy mirror.
 - `test_store_verdictstore.py` (opensrm-jmy.18 B0) —
-  TestStoreIsVerdictStore, TestPutAndGet,
-  TestUpdateOutcomeUnconditional, TestUpdateOutcomeCAS (success /
-  mismatch / race), TestQuery (filter / limit), TestByLineage (up /
+  TestStoreIsVerdictStore, TestPutAndGet, TestQuery (filter / limit),
+  TestUnimplementedSemantics (accuracy / expire / update_outcome raise),
+  TestByLineage (up /
   down / both / unknown direction). All tests use real SQLite
   `Store(tmp_path)`.
 - `test_retention.py` — TestVerdictRetention, TestAssessmentRetention,

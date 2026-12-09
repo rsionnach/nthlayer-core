@@ -5,8 +5,9 @@ Workers and bench access the store exclusively through these endpoints.
 
 Verdicts are immutable after creation — there is no PUT/PATCH on /verdicts.
 Outcome resolution writes a NEW verdict naming the original by an
-``outcome_of`` relation; reads derive the outcome in effect from such
-children (opensrm-5lo1).
+``outcome_of`` relation, and an override a NEW verdict naming it by both
+``reverses`` and ``outcome_of``; reads derive the outcome in effect and
+``reversed`` from such children (opensrm-5lo1, opensrm-9pz6).
 """
 
 from __future__ import annotations
@@ -22,14 +23,14 @@ from starlette.routing import Route
 import uvicorn
 
 from nthlayer_common.api_client import VERDICT_ORDER_HEADER, VERDICT_ORDERS
-from nthlayer_common.overrides import (
-    OverrideEvent,
-    OverridePrivacyConfig,
-    apply_override_to_verdict,
-)
+from nthlayer_common.overrides import OverrideEvent, OverridePrivacyConfig
+# Private in common, imported deliberately: /override must build the
+# Override exactly as common's in-place path did (opensrm-9pz6).
+from nthlayer_common.overrides.ingestion import _build_override
 from nthlayer_common.verdicts.models import (
     Judgment,
     Outcome,
+    Override,
     Producer,
     Relation,
     Subject,
@@ -39,6 +40,9 @@ from nthlayer_common.verdicts.serialise import to_dict
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
 from nthlayer_core.store import (
     COMPONENT_STATE_RESERVED_KEY,
+    OVERRIDE_CONFLICT,
+    OVERRIDE_NOT_FOUND,
+    OVERRIDE_NOT_OPEN,
     InvalidComponentState,
     Store,
     parse_relations,
@@ -395,13 +399,24 @@ async def get_verdict_descendants(request: Request) -> JSONResponse:
 OUTCOME_PRODUCER_SYSTEM = "nthlayer-core"
 
 
-def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
-    """The outcome_resolution child POST /verdicts/{id}/outcome stores.
+def _child_of(
+    original_id: str,
+    original: dict,
+    *,
+    child_id: str,
+    timestamp: datetime,
+    summary: str,
+    outcome: Outcome,
+    reasoning: str | None,
+    relations: list[Relation],
+    pipeline_latency_ms: int | None = None,
+) -> dict:
+    """An outcome_resolution child of ``original`` in the canonical shape.
 
-    The canonical shape [opensrm-5lo1, verdict-wire-shape.md decisions 1-3]:
-    a common ``Verdict`` serialised by ``to_dict``, whose ``outcome`` is the
-    resolution and whose ``outcome_of`` relation names the original. For one
-    release it also keeps the legacy fields learn and bench still read:
+    [opensrm-5lo1, opensrm-9pz6; verdict-wire-shape.md decisions 1-3] A
+    common ``Verdict`` serialised by ``to_dict``, whose ``outcome`` is the
+    resolution and whose ``relations`` name the original. For one release
+    it also keeps the legacy fields learn and bench still read:
     ``parent_ids=[original_id]`` (they find the child by lineage) and the
     top-level ``outcome_status``, ``resolution`` and ``reasoning``.
     ``type``, ``created_at``, ``service``, ``chain_depth`` and
@@ -410,36 +425,94 @@ def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
     The judgment is not a decision, so it states no confidence: 0.0 keeps
     the child out of any high-confidence sample.
     """
-    now = datetime.now(timezone.utc)
-    status = body.get("outcome_status", "confirmed")
-    resolution = body.get("resolution")
-    reasoning = body.get("reasoning")
     service = original.get("service")
     child = Verdict(
-        id=body.get("id", f"out-{original_id}"),
+        id=child_id,
         version=1,
-        timestamp=now,
+        timestamp=timestamp,
         producer=Producer(system=OUTCOME_PRODUCER_SYSTEM),
-        subject=Subject(
-            type="custom",
-            ref=original_id,
-            summary=f"Outcome of verdict {original_id}",
-            service=service,
-        ),
+        subject=Subject(type="custom", ref=original_id, summary=summary, service=service),
         judgment=Judgment(action="custom", confidence=0.0, reasoning=reasoning),
-        outcome=Outcome(status=status, resolution=resolution, closed_at=now),
+        outcome=outcome,
         verdict_type="outcome_resolution",
-        pipeline_latency_ms=body.get("pipeline_latency_ms"),
+        pipeline_latency_ms=pipeline_latency_ms,
         chain_depth=(original.get("chain_depth", 0) or 0) + 1,
         parent_ids=[original_id],
         service=service,
-        relations=[Relation(kind="outcome_of", id=original_id, target_kind="verdict")],
+        relations=relations,
     )
-    outcome_verdict = to_dict(child)
-    outcome_verdict["outcome_status"] = status
-    outcome_verdict["resolution"] = resolution
-    outcome_verdict["reasoning"] = reasoning
-    return outcome_verdict
+    record = to_dict(child)
+    record["outcome_status"] = outcome.status
+    record["resolution"] = outcome.resolution
+    record["reasoning"] = reasoning
+    return record
+
+
+def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
+    """The child POST /verdicts/{id}/outcome stores: an ``outcome_of``
+    relation, the outcome the body states, timestamped now."""
+    now = datetime.now(timezone.utc)
+    return _child_of(
+        original_id,
+        original,
+        child_id=body.get("id", f"out-{original_id}"),
+        timestamp=now,
+        summary=f"Outcome of verdict {original_id}",
+        outcome=Outcome(
+            status=body.get("outcome_status", "confirmed"),
+            resolution=body.get("resolution"),
+            closed_at=now,
+        ),
+        reasoning=body.get("reasoning"),
+        relations=[Relation(kind="outcome_of", id=original_id, target_kind="verdict")],
+        pipeline_latency_ms=body.get("pipeline_latency_ms"),
+    )
+
+
+# The override adapter sidecar is the privacy boundary (CLAUDE.md rule 6):
+# its reviewer and reason arrive in their final form and are kept as sent.
+OVERRIDE_PRIVACY = OverridePrivacyConfig(pre_redacted=True, exclude_reason=False)
+
+
+def _override_child(
+    original_id: str, original: dict, event: OverrideEvent, override: Override
+) -> dict:
+    """The child POST /verdicts/{id}/override stores [opensrm-9pz6].
+
+    An ``nthlayer.reversal`` of type human_override (A1 §4.6) recorded as a
+    child: a ``reverses`` relation (reads derive ``reversed``, C2) and an
+    ``outcome_of`` relation whose outcome is ``overridden`` (reads give it
+    as the outcome in effect, C3, so readers of ``outcome`` keep working).
+    Timestamped at the reversal's own time, ``event.timestamp``, which C3
+    ranks on, written in UTC because core filters, orders and retains on
+    ``created_at`` as text (the Override keeps the event's own value).
+    ``original`` is the derived read, so ``resolution`` is that of the
+    outcome in effect. Deterministic id ``override-<id>``.
+    """
+    recorded_at = event.timestamp.astimezone(timezone.utc)
+    return _child_of(
+        original_id,
+        original,
+        child_id=f"override-{original_id}",
+        timestamp=recorded_at,
+        summary=f"Override of verdict {original_id}",
+        outcome=Outcome(
+            status="overridden",
+            resolution=_outcome_resolution(original),
+            override=override,
+            closed_at=recorded_at,
+        ),
+        reasoning=event.reason,
+        relations=[
+            Relation(kind="reverses", id=original_id, target_kind="verdict"),
+            Relation(kind="outcome_of", id=original_id, target_kind="verdict"),
+        ],
+    )
+
+
+def _outcome_resolution(verdict: dict) -> str | None:
+    outcome = verdict.get("outcome")
+    return outcome.get("resolution") if isinstance(outcome, dict) else None
 
 
 async def post_verdict_outcome(request: Request) -> JSONResponse:
@@ -480,11 +553,12 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
 
 
 async def post_verdict_override(request: Request) -> JSONResponse:
-    """Apply an operator override to a verdict (mutation-style, opensrm-jmy.18).
+    """Record an operator override as a child verdict [opensrm-9pz6].
 
-    Calls apply_override_to_verdict on the verdict store, mutating the
-    original verdict's outcome in place. Distinct from POST /outcome
-    which creates an outcome_resolution child verdict (lineage-style).
+    The original is never mutated: the override is a child naming it by
+    ``reverses`` and ``outcome_of`` (see _override_child), written by
+    Store.record_override, which checks and writes in one transaction.
+    Used by the override-adapter sidecar.
     """
     verdict_id = request.path_params["verdict_id"]
     body, err = await _parse_json_body(request)
@@ -512,32 +586,56 @@ async def post_verdict_override(request: Request) -> JSONResponse:
             status_code=422,
         )
 
-    if event.decision_id != verdict_id:
+    store = _get_store()
+    original = store.get_verdict(verdict_id)
+    if original is None:
+        return JSONResponse({"error": "verdict_not_found"}, status_code=404)
+
+    # The path is the verdict id; the body names the decision. That is the
+    # verdict's stored decision_id when it has one, else (back-compat) the
+    # verdict id itself (ruling 2026-12-08). decision_id never changes once
+    # stored, so reading it outside record_override's transaction is safe.
+    stored_decision = original.get("decision_id")
+    expected = (
+        stored_decision
+        if isinstance(stored_decision, str) and stored_decision
+        else verdict_id
+    )
+    if event.decision_id != expected:
         return JSONResponse(
             {"error": "decision_id_mismatch",
              "detail": {"path": verdict_id, "body": event.decision_id}},
             status_code=400,
         )
 
-    store = _get_store()
-    privacy = OverridePrivacyConfig(pre_redacted=True, exclude_reason=False)
-    result = apply_override_to_verdict(store, event, privacy=privacy)
-
-    if result is not None:
-        return JSONResponse(
-            {"id": verdict_id, "status": "overridden"},
-            status_code=200,
+    override = _build_override(event, OVERRIDE_PRIVACY)
+    try:
+        result = store.record_override(
+            verdict_id,
+            override,
+            lambda current: _override_child(verdict_id, current, event, override),
         )
+    except Exception as e:
+        return _store_error_response("post_verdict_override", e, verdict_id=verdict_id)
 
-    # None-path: read the verdict back to map cause -> HTTP status.
-    verdict = store.get(verdict_id)
-    if verdict is None:
+    if result == OVERRIDE_NOT_FOUND:
         return JSONResponse({"error": "verdict_not_found"}, status_code=404)
-
-    current = (getattr(verdict.outcome, "status", None) or "").lower()
-    if current == "overridden":
+    if result == OVERRIDE_CONFLICT:
+        logger.warning(
+            "override_conflicts_with_existing",
+            verdict_id=verdict_id,
+            source_system=event.source_system,
+        )
         return JSONResponse({"error": "conflict"}, status_code=409)
-    return JSONResponse({"error": "validation_error"}, status_code=422)
+    if result == OVERRIDE_NOT_OPEN:
+        logger.warning(
+            "override_blocked_by_status",
+            verdict_id=verdict_id,
+            source_system=event.source_system,
+        )
+        return JSONResponse({"error": "validation_error"}, status_code=422)
+    # OVERRIDE_RECORDED, or OVERRIDE_REPLAYED (identical replay, nothing written).
+    return JSONResponse({"id": verdict_id, "status": "overridden"}, status_code=200)
 
 
 # -- Assessments --

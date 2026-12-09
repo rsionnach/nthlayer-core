@@ -1,4 +1,7 @@
-"""opensrm-jmy.18: POST /verdicts/{id}/override handler tests."""
+"""opensrm-jmy.18: POST /verdicts/{id}/override handler tests.
+
+Since opensrm-9pz6 the override is a child verdict and the original is never
+mutated; tests/test_override_child.py pins the child itself."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -61,7 +64,7 @@ def _body(decision_id: str = "dec-1", **overrides) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_override_happy_path_returns_200_and_mutates_outcome(tmp_path):
+async def test_override_happy_path_returns_200_and_records_child(tmp_path):
     store = Store(str(tmp_path / "test.db"))
     _seed_pending(store, "dec-1")
     server.set_store(store)
@@ -72,9 +75,10 @@ async def test_override_happy_path_returns_200_and_mutates_outcome(tmp_path):
 
     assert resp.status_code == 200
     assert resp.json()["status"] == "overridden"
-    v = store.get("dec-1")
-    assert v.outcome.status == "overridden"
-    assert v.outcome.override.by == "reviewer-hash"  # pre_redacted=True; no re-hash
+    assert store.get("dec-1").outcome.status == "pending"  # never mutated
+    assert store.get_verdict("dec-1")["outcome"]["status"] == "overridden"
+    child = store.get("override-dec-1")
+    assert child.outcome.override.by == "reviewer-hash"  # pre_redacted=True; no re-hash
 
     server.set_store(None)
 
@@ -208,15 +212,17 @@ async def test_override_persists_to_real_sqlite_store(tmp_path):
     assert resp.status_code == 200
     assert resp.json() == {"id": "real-1", "status": "overridden"}
 
-    # Verify persistence with a FRESH read (not the in-memory object).
-    fresh = store.get("real-1")
+    # Verify persistence with a FRESH read (not the in-memory object): the
+    # override is the child, the original reads it as its outcome in effect.
+    fresh = store.get("override-real-1")
     assert fresh is not None
     assert fresh.outcome.status == "overridden"
     assert fresh.outcome.override is not None
     assert fresh.outcome.override.by == "operator-hash"
     assert fresh.outcome.override.action == "approve"
+    assert store.get_verdict("real-1")["outcome"]["status"] == "overridden"
 
-    # Verify CAS — a second override with same content is idempotent.
+    # A second override with the same content is idempotent.
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp2 = await client.post(
             "/verdicts/real-1/override",
@@ -230,7 +236,7 @@ async def test_override_persists_to_real_sqlite_store(tmp_path):
         )
     assert resp2.status_code == 200  # idempotent re-apply
 
-    # Verify CAS conflict — a different reviewer on the same already-overridden verdict.
+    # Conflict — a different reviewer on the same already-overridden verdict.
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp3 = await client.post(
             "/verdicts/real-1/override",
