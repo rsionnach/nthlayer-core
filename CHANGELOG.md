@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.3.0](https://github.com/rsionnach/nthlayer-core/compare/v4.2.0...v4.3.0) (2026-12-09)
+
+
+### Features
+
+* /override records a reverses child (opensrm-9pz6) ([f944c2f](https://github.com/rsionnach/nthlayer-core/commit/f944c2f19b6a5592e52af00fb294f003b2ad1a55))
+
+
+### Documentation
+
+* clarity notes from the opensrm-9pz6 gate ([3ccd918](https://github.com/rsionnach/nthlayer-core/commit/3ccd918ab6be7a53e1151e6a3775dabedaef0b7d))
+
 ## [4.2.0](https://github.com/rsionnach/nthlayer-core/compare/v4.1.0...v4.2.0) (2026-12-09)
 
 
