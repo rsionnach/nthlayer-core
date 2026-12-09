@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+# Private in common, imported deliberately: which outcomes an override may
+# replace stays common's rule, as it was for the in-place path (opensrm-9pz6).
 from nthlayer_common.overrides.ingestion import _OPEN_FOR_OVERRIDE
 from nthlayer_common.verdicts.models import (
     RELATION_KINDS_RETAINING_TARGET,

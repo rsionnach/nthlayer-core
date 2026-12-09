@@ -24,6 +24,8 @@ import uvicorn
 
 from nthlayer_common.api_client import VERDICT_ORDER_HEADER, VERDICT_ORDERS
 from nthlayer_common.overrides import OverrideEvent, OverridePrivacyConfig
+# Private in common, imported deliberately: /override must build the
+# Override exactly as common's in-place path did (opensrm-9pz6).
 from nthlayer_common.overrides.ingestion import _build_override
 from nthlayer_common.verdicts.models import (
     Judgment,
@@ -483,8 +485,9 @@ def _override_child(
     as the outcome in effect, C3, so readers of ``outcome`` keep working).
     Timestamped at the reversal's own time, ``event.timestamp``, which C3
     ranks on, written in UTC because core filters, orders and retains on
-    ``created_at`` as text (the Override keeps the event's own value); ``original`` is the derived read, so ``resolution`` is that
-    of the outcome in effect. Deterministic id ``override-<id>``.
+    ``created_at`` as text (the Override keeps the event's own value).
+    ``original`` is the derived read, so ``resolution`` is that of the
+    outcome in effect. Deterministic id ``override-<id>``.
     """
     recorded_at = event.timestamp.astimezone(timezone.utc)
     return _child_of(
