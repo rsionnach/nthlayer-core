@@ -8,11 +8,15 @@ Documents the seven verdict endpoints exposed by nthlayer-core:
 - ``GET /verdicts/{verdict_id}/ancestors`` — lineage upward.
 - ``GET /verdicts/{verdict_id}/descendants`` — lineage downward.
 - ``POST /verdicts/{verdict_id}/outcome`` — lineage-style resolution
-  (creates a NEW ``outcome_resolution`` verdict; original is never
-  mutated).
+  (creates a NEW ``outcome_resolution`` verdict naming the original by an
+  ``outcome_of`` relation; original is never mutated).
 - ``POST /verdicts/{verdict_id}/override`` — mutation-style override
   (opensrm-jmy.18); the one exception to immutability, invoked only
   by the override-adapter sidecar via CAS.
+
+Every verdict read (GET /verdicts, /verdicts/{id}, /ancestors,
+/descendants) returns the outcome in effect and a ``derived`` block
+(opensrm-5lo1).
 
 Contributes the ``Verdict`` and ``EventEnvelope`` component schemas.
 All 4xx/5xx responses reference the shared ``ErrorEnvelope`` defined
@@ -251,8 +255,11 @@ PATHS: dict[str, dict] = {
             "summary": "Get a verdict by id",
             "description": (
                 "Returns the single verdict record with the given id. "
-                "Verdicts are immutable so the returned shape is stable "
-                "across reads. Returns 404 if the id is unknown."
+                "The stored record is immutable; its ``outcome`` is the "
+                "outcome in effect derived from its outcome children, and "
+                "``derived`` carries ``reversed`` and "
+                "``outcome_in_effect_id`` (see the Verdict schema). "
+                "Returns 404 if the id is unknown."
             ),
             "operationId": "getVerdictById",
             "tags": ["verdicts"],
@@ -408,11 +415,18 @@ PATHS: dict[str, dict] = {
             "summary": "Resolve a verdict's outcome (lineage-style)",
             "description": (
                 "Creates a NEW verdict with ``type='outcome_resolution'`` "
-                "and ``parent_ids=[original_id]``. The original verdict is "
-                "never mutated — this is the v1.5 canonical resolution "
-                "path. The new verdict id defaults to ``out-<original_id>`` "
-                "if not supplied. Returns 404 if the original verdict does "
-                "not exist; 409 ``duplicate`` if the synthesized outcome "
+                "in the canonical ``to_dict`` shape: producer "
+                "``nthlayer-core``, ``outcome.status`` from "
+                "``outcome_status`` and ``outcome.resolution`` from "
+                "``resolution``, and a ``relations`` entry "
+                "``{kind: outcome_of, id: <original_id>, target_kind: "
+                "verdict}``. For one release it also carries the legacy "
+                "``parent_ids=[original_id]`` and top-level "
+                "``outcome_status``, ``resolution`` and ``reasoning``. The "
+                "original verdict is never mutated; reads of it return "
+                "the outcome in effect (opensrm-5lo1). The new verdict id "
+                "defaults to ``out-<original_id>`` if not supplied. "
+                "Returns 404 if the original verdict does not exist; 409 ``duplicate`` if the synthesized outcome "
                 "id is already taken."
             ),
             "operationId": "postVerdictOutcome",
@@ -532,7 +546,10 @@ PATHS: dict[str, dict] = {
             "description": (
                 "Mutation-style override path (opensrm-jmy.18): mutates "
                 "the original verdict's ``outcome`` field in place via "
-                "CAS in ``Store.update_outcome``. The single exception to "
+                "CAS in ``Store.update_outcome``. Reads show that outcome "
+                "only while the verdict has no outcome children; once one "
+                "exists, the outcome in effect is the child's "
+                "(opensrm-5lo1, until opensrm-9pz6). The single exception to "
                 "verdict immutability and the ONLY endpoint that writes "
                 "back to an existing verdict. Intended for invocation by "
                 "the override-adapter sidecar exclusively — the sidecar "
@@ -726,18 +743,59 @@ SCHEMAS: dict[str, dict] = {
             "outcome": {
                 "type": ["object", "null"],
                 "description": (
-                    "Outcome metadata. Absent or null until resolution; "
-                    "mutated in place by POST /verdicts/{id}/override (the "
-                    "shape is defined by ``apply_override_to_verdict`` in "
-                    "nthlayer-common). No enum is enforced server-side."
+                    "Outcome metadata. On reads this is the outcome in "
+                    "effect (opensrm-5lo1): when the verdict has outcome "
+                    "children (verdicts naming it by an ``outcome_of`` "
+                    "relation, or legacy ``outcome_resolution`` children "
+                    "naming it in ``parent_ids`` with no ``outcome_of`` "
+                    "relation of their own), the outcome of the one "
+                    "with the latest ``created_at``, equal timestamps going "
+                    "to the one stored last (OpenSRM A1 §4.6 C3); a legacy "
+                    "child's is ``{status: outcome_status, resolution}``. "
+                    "With no children, the stored outcome, which POST "
+                    "/verdicts/{id}/override may have set in place. The "
+                    "stored record is never changed by a read. No enum is "
+                    "enforced server-side."
                 ),
                 "additionalProperties": True,
+            },
+            "derived": {
+                "type": "object",
+                "readOnly": True,
+                "description": (
+                    "Added by core to every verdict it returns; never "
+                    "stored (a ``derived`` sent on POST is replaced on "
+                    "read). Recomputed from the verdict's children on "
+                    "each read (opensrm-5lo1)."
+                ),
+                "required": ["reversed", "outcome_in_effect_id"],
+                "properties": {
+                    "reversed": {
+                        "type": "boolean",
+                        "description": (
+                            "True when at least one verdict names this one "
+                            "by a ``reverses`` relation; further reversals "
+                            "do not count it again (A1 §4.6 C2)."
+                        ),
+                    },
+                    "outcome_in_effect_id": {
+                        "type": ["string", "null"],
+                        "description": (
+                            "Id of the outcome child whose outcome is "
+                            "returned in ``outcome``; null when there is "
+                            "none and the stored outcome stands."
+                        ),
+                    },
+                },
+                "additionalProperties": False,
             },
             "outcome_status": {
                 "type": "string",
                 "description": (
                     "Top-level outcome status, set on outcome_resolution "
-                    "verdicts created by POST /verdicts/{id}/outcome. "
+                    "verdicts created by POST /verdicts/{id}/outcome; a "
+                    "legacy mirror of ``outcome.status``, kept for one "
+                    "release. "
                     "Defaults to ``confirmed`` when the request body omits "
                     "it; otherwise pass-through from the body. No enum is "
                     "enforced server-side."

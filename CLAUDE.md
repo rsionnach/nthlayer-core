@@ -29,8 +29,19 @@ contract, or violate the "core is the only writer" invariant.
 
 2. **Verdicts are immutable; outcomes go through one of two paths.**
    - **Lineage-style** (`POST /verdicts/{id}/outcome`) creates a NEW
-     `outcome_resolution` verdict with `parent_ids=[original_id]`;
-     the original is never mutated. This is the v1.5 canonical path.
+     `outcome_resolution` verdict in common's `to_dict` shape, naming the
+     original by an `outcome_of` relation (and, for one release, also in
+     `parent_ids` with the legacy top-level `outcome_status`, `resolution`,
+     `reasoning` that learn and bench read); the original is never mutated.
+     This is the canonical path (verdict-wire-shape.md decision 2).
+   - **Reads derive, never write** (opensrm-5lo1). `get_verdict`,
+     `query_verdicts`, `ancestors_of` and `descendants_of` return each
+     verdict's outcome in effect (latest outcome child by timestamp, ties to
+     the later rowid, A1 §4.6 C3; legacy `parent_ids` children of type
+     `outcome_resolution` with no `outcome_of` relation count) and a
+     `derived` block `{reversed, outcome_in_effect_id}` (C2). `Store.get` stays RAW: it feeds the
+     override CAS, which must compare against the stored outcome. Do not
+     route it through the derived read, and do not persist derived state.
    - **Mutation-style** (`POST /verdicts/{id}/override`, opensrm-jmy.18)
      mutates the original verdict's `outcome` field in place via
      `Store.update_outcome` with CAS. Used by the override adapter

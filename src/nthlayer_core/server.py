@@ -4,7 +4,9 @@ Starlette ASGI app exposing the core's unified store via HTTP API.
 Workers and bench access the store exclusively through these endpoints.
 
 Verdicts are immutable after creation — there is no PUT/PATCH on /verdicts.
-Outcome resolution writes a NEW verdict referencing the original as parent.
+Outcome resolution writes a NEW verdict naming the original by an
+``outcome_of`` relation; reads derive the outcome in effect from such
+children (opensrm-5lo1).
 """
 
 from __future__ import annotations
@@ -25,6 +27,15 @@ from nthlayer_common.overrides import (
     OverridePrivacyConfig,
     apply_override_to_verdict,
 )
+from nthlayer_common.verdicts.models import (
+    Judgment,
+    Outcome,
+    Producer,
+    Relation,
+    Subject,
+    Verdict,
+)
+from nthlayer_common.verdicts.serialise import to_dict
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
 from nthlayer_core.store import (
     COMPONENT_STATE_RESERVED_KEY,
@@ -380,11 +391,63 @@ async def get_verdict_descendants(request: Request) -> JSONResponse:
     return JSONResponse(descendants)
 
 
+# The producer named on the outcome_resolution children core writes.
+OUTCOME_PRODUCER_SYSTEM = "nthlayer-core"
+
+
+def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
+    """The outcome_resolution child POST /verdicts/{id}/outcome stores.
+
+    The canonical shape [opensrm-5lo1, verdict-wire-shape.md decisions 1-3]:
+    a common ``Verdict`` serialised by ``to_dict``, whose ``outcome`` is the
+    resolution and whose ``outcome_of`` relation names the original. For one
+    release it also keeps the legacy fields learn and bench still read:
+    ``parent_ids=[original_id]`` (they find the child by lineage) and the
+    top-level ``outcome_status``, ``resolution`` and ``reasoning``.
+    ``type``, ``created_at``, ``service``, ``chain_depth`` and
+    ``pipeline_latency_ms`` are to_dict's own fields.
+
+    The judgment is not a decision, so it states no confidence: 0.0 keeps
+    the child out of any high-confidence sample.
+    """
+    now = datetime.now(timezone.utc)
+    status = body.get("outcome_status", "confirmed")
+    resolution = body.get("resolution")
+    reasoning = body.get("reasoning")
+    service = original.get("service")
+    child = Verdict(
+        id=body.get("id", f"out-{original_id}"),
+        version=1,
+        timestamp=now,
+        producer=Producer(system=OUTCOME_PRODUCER_SYSTEM),
+        subject=Subject(
+            type="custom",
+            ref=original_id,
+            summary=f"Outcome of verdict {original_id}",
+            service=service,
+        ),
+        judgment=Judgment(action="custom", confidence=0.0, reasoning=reasoning),
+        outcome=Outcome(status=status, resolution=resolution, closed_at=now),
+        verdict_type="outcome_resolution",
+        pipeline_latency_ms=body.get("pipeline_latency_ms"),
+        chain_depth=(original.get("chain_depth", 0) or 0) + 1,
+        parent_ids=[original_id],
+        service=service,
+        relations=[Relation(kind="outcome_of", id=original_id, target_kind="verdict")],
+    )
+    outcome_verdict = to_dict(child)
+    outcome_verdict["outcome_status"] = status
+    outcome_verdict["resolution"] = resolution
+    outcome_verdict["reasoning"] = reasoning
+    return outcome_verdict
+
+
 async def post_verdict_outcome(request: Request) -> JSONResponse:
     """Resolve a verdict's outcome by creating a NEW outcome_resolution verdict.
 
-    The original verdict is NEVER mutated. This endpoint creates a new verdict
-    with type='outcome_resolution' and parent_ids=[original_id].
+    The original verdict is NEVER mutated. The child names it by an
+    ``outcome_of`` relation (and, for one release, in ``parent_ids``);
+    reads of the original then carry the outcome in effect.
     """
     original_id = request.path_params["verdict_id"]
     store = _get_store()
@@ -400,20 +463,7 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     if err:
         return err
 
-    now = datetime.now(timezone.utc).isoformat()
-
-    outcome_verdict = {
-        "id": body.get("id", f"out-{original_id}"),
-        "type": "outcome_resolution",
-        "service": original.get("service"),
-        "created_at": now,
-        "parent_ids": [original_id],
-        "chain_depth": (original.get("chain_depth", 0) or 0) + 1,
-        "pipeline_latency_ms": body.get("pipeline_latency_ms"),
-        "outcome_status": body.get("outcome_status", "confirmed"),
-        "resolution": body.get("resolution"),
-        "reasoning": body.get("reasoning"),
-    }
+    outcome_verdict = _outcome_child(original_id, original, body)
 
     try:
         vid = store.put_verdict(outcome_verdict)
