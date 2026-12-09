@@ -6,6 +6,28 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.2.0](https://github.com/rsionnach/nthlayer-core/compare/v4.1.0...v4.2.0) (2026-12-09)
+
+
+### Features
+
+* derive outcome in effect from children on reads (opensrm-5lo1) ([2099055](https://github.com/rsionnach/nthlayer-core/commit/2099055278e30d540266e0e91c8fdf741f00760f))
+* index relations by kind; retention by kind (opensrm-gz58) ([21eb7c8](https://github.com/rsionnach/nthlayer-core/commit/21eb7c8e5a7371ddcb7a0051c27e3aa647c02d46))
+* index retention's frontier and log what it kept (opensrm-lc9h) ([815a354](https://github.com/rsionnach/nthlayer-core/commit/815a354a3fdcdde9205a2b7e37d6d1adcc6609b5))
+* retention keeps what a kept verdict reaches (opensrm-ck42) ([67720d9](https://github.com/rsionnach/nthlayer-core/commit/67720d901e381d5c8532df11236f2323af5a40e3))
+
+
+### Documentation
+
+* advisory notes from the opensrm-gz58 gate ([75a0ab2](https://github.com/rsionnach/nthlayer-core/commit/75a0ab2e9e8c61adfcca0831c1d9a47ba51c19e5))
+* define the retention log fields (opensrm-lc9h) ([d2388df](https://github.com/rsionnach/nthlayer-core/commit/d2388dffbcb06c44be75f8cb7916d40c58219a29))
+* fold entrypoint warning into the 3.x upgrade note (opensrm-92z3) ([f78c186](https://github.com/rsionnach/nthlayer-core/commit/f78c1869d3136ef9488873c43b89e3ff72fcdea5))
+* note reads mask an in-place override (opensrm-5lo1) ([072c4ac](https://github.com/rsionnach/nthlayer-core/commit/072c4ac972459478bd5f96102bbbcb0ebcc69e62))
+* scope the retention guarantee; tidy closure test docstrings ([39a00a6](https://github.com/rsionnach/nthlayer-core/commit/39a00a6f3e5685d72551399206e0f479332eaf06))
+* state the legacy outcome-child rule exactly (opensrm-5lo1) ([b258fc4](https://github.com/rsionnach/nthlayer-core/commit/b258fc4d1dc7a0cd4bcdaaf54c490975c59cbc68))
+* warn operators to update nthlayer serve entrypoints (opensrm-92z3) ([b70721d](https://github.com/rsionnach/nthlayer-core/commit/b70721d0d7143f3c1ff8b1c84cd4765babc5c943))
+* warn operators to update nthlayer serve entrypoints (opensrm-92z3) ([88058cc](https://github.com/rsionnach/nthlayer-core/commit/88058cc2e1419d0d85913877b6a8459d33c6ea02))
+
 ## [4.1.0](https://github.com/rsionnach/nthlayer-core/compare/v4.0.12...v4.1.0) (2026-12-07)
 
 
