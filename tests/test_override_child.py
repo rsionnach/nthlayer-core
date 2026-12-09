@@ -435,6 +435,15 @@ class TestLegacyInPlace:
 
 
 class TestStatus:
+    async def test_verdict_gone_by_the_transaction_is_404(self, store, client, monkeypatch):
+        """The verdict passes the handler's first read but is gone when
+        record_override takes the lock (retention ran in between): 404."""
+        store.put_verdict(_decision())
+        monkeypatch.setattr(store, "record_override", lambda *a, **k: OVERRIDE_NOT_FOUND)
+        resp = await client.post("/verdicts/d1/override", json=_body())
+        assert resp.status_code == 404
+        assert resp.json() == {"error": "verdict_not_found"}
+
     async def test_unknown_verdict_is_404(self, store, client):
         resp = await client.post("/verdicts/nope/override", json=_body("nope"))
         assert resp.status_code == 404
@@ -516,6 +525,21 @@ class TestDecisionId:
         assert _row_count(store) == 1
         assert (await client.post("/verdicts/d1/override", json=_body("d1"))).status_code == 200
 
+    async def test_adapter_request_on_a_verdict_with_its_own_decision_id(self, store, client):
+        """The adapter posts to /verdicts/{event.decision_id} with that same
+        decision_id in the body (override-adapter emission.bind_to_core). On
+        a verdict whose stored decision_id differs from its id, that request
+        is 400 under the 2026-12-08 ruling; finding the verdict by its
+        decision id is opensrm-vmnc."""
+        store.put_verdict(_decision(decision_id="dec-9"))
+        resp = await client.post("/verdicts/d1/override", json=_body("d1"))
+        assert resp.json() == {
+            "error": "decision_id_mismatch",
+            "detail": {"path": "d1", "body": "d1"},
+        }
+        assert resp.status_code == 400
+        assert _row_count(store) == 1
+
     async def test_stored_decision_id_must_match(self, store, client):
         store.put_verdict(_decision(decision_id="dec-9"))
         resp = await client.post("/verdicts/d1/override", json=_body("d1"))
@@ -556,6 +580,37 @@ class TestConcurrency:
         winner = next(r for r, out in results.items() if out == OVERRIDE_RECORDED)
         assert _stored(store, "override-d1")["outcome"]["override"]["by"] == winner
         assert _row_count(store) == 2
+
+    def test_write_lock_held_from_first_read_to_insert(self, store, monkeypatch):
+        """Ruling 2: the check and the write are one transaction. A second
+        connection cannot take the write lock while the override is read
+        for its check, nor while its child is built for the insert."""
+        store.put_verdict(_decision())
+        probes: list[str] = []
+
+        def another_writer_is_locked_out(when: str) -> None:
+            other = sqlite3.connect(store.path, timeout=0)
+            try:
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    other.execute("BEGIN IMMEDIATE")
+            finally:
+                other.close()
+            probes.append(when)
+
+        real_recorded = store._recorded_overrides
+
+        def recorded_under_lock(*args, **kwargs):
+            another_writer_is_locked_out("check")
+            return real_recorded(*args, **kwargs)
+
+        monkeypatch.setattr(store, "_recorded_overrides", recorded_under_lock)
+
+        def build(current):
+            another_writer_is_locked_out("insert")
+            return _expected_child(current, _body())
+
+        assert store.record_override("d1", _override_for(_body()), build) == OVERRIDE_RECORDED
+        assert probes == ["check", "insert"]
 
     def test_store_level_not_found(self, store):
         def build(current):  # pragma: no cover - must not be called
