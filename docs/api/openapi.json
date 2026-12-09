@@ -542,7 +542,7 @@
     "/verdicts/{verdict_id}/override": {
       "post": {
         "summary": "Apply an operator override (mutation-style)",
-        "description": "Mutation-style override path (opensrm-jmy.18): mutates the original verdict's ``outcome`` field in place via CAS in ``Store.update_outcome``. The single exception to verdict immutability and the ONLY endpoint that writes back to an existing verdict. Intended for invocation by the override-adapter sidecar exclusively \u2014 the sidecar is the privacy boundary, so core trusts the wire (``pre_redacted=True``). The body's ``decision_id`` MUST match the path's ``verdict_id``; mismatch returns 400 ``decision_id_mismatch``. Returns 409 ``conflict`` if the verdict is already overridden.",
+        "description": "Mutation-style override path (opensrm-jmy.18): mutates the original verdict's ``outcome`` field in place via CAS in ``Store.update_outcome``. Reads show that outcome only while the verdict has no outcome children; once one exists, the outcome in effect is the child's (opensrm-5lo1, until opensrm-9pz6). The single exception to verdict immutability and the ONLY endpoint that writes back to an existing verdict. Intended for invocation by the override-adapter sidecar exclusively \u2014 the sidecar is the privacy boundary, so core trusts the wire (``pre_redacted=True``). The body's ``decision_id`` MUST match the path's ``verdict_id``; mismatch returns 400 ``decision_id_mismatch``. Returns 409 ``conflict`` if the verdict is already overridden.",
         "operationId": "postVerdictOverride",
         "tags": [
           "verdicts"

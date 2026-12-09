@@ -425,8 +425,8 @@ PATHS: dict[str, dict] = {
                 "``outcome_status``, ``resolution`` and ``reasoning``. The "
                 "original verdict is never mutated; reads of it return "
                 "the outcome in effect (opensrm-5lo1). The new verdict id "
-                "defaults to ``out-<original_id>`` if not supplied. Returns 404 if the original verdict does "
-                "not exist; 409 ``duplicate`` if the synthesized outcome "
+                "defaults to ``out-<original_id>`` if not supplied. "
+                "Returns 404 if the original verdict does not exist; 409 ``duplicate`` if the synthesized outcome "
                 "id is already taken."
             ),
             "operationId": "postVerdictOutcome",
@@ -546,7 +546,10 @@ PATHS: dict[str, dict] = {
             "description": (
                 "Mutation-style override path (opensrm-jmy.18): mutates "
                 "the original verdict's ``outcome`` field in place via "
-                "CAS in ``Store.update_outcome``. The single exception to "
+                "CAS in ``Store.update_outcome``. Reads show that outcome "
+                "only while the verdict has no outcome children; once one "
+                "exists, the outcome in effect is the child's "
+                "(opensrm-5lo1, until opensrm-9pz6). The single exception to "
                 "verdict immutability and the ONLY endpoint that writes "
                 "back to an existing verdict. Intended for invocation by "
                 "the override-adapter sidecar exclusively — the sidecar "

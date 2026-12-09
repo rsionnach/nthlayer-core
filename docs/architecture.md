@@ -73,7 +73,7 @@ nthlayer-core/
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
 | `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate. |
-| `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — mutation-style; mutates original verdict's outcome in place (opensrm-jmy.18) \| 400 `decision_id_mismatch` \| 404 `verdict_not_found` \| 409 `conflict` (existing override differs) \| 422 `validation_error` (terminal status / schema failure). |
+| `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — mutation-style; mutates original verdict's outcome in place (opensrm-jmy.18); reads show it only while the verdict has no outcome children (opensrm-5lo1, until opensrm-9pz6) \| 400 `decision_id_mismatch` \| 404 `verdict_not_found` \| 409 `conflict` (existing override differs) \| 422 `validation_error` (terminal status / schema failure). |
 
 The `outcome_resolution` child is common's `to_dict` of a `Verdict`
 [opensrm-5lo1]: `id` (default `out-{original_id}`),
@@ -99,8 +99,8 @@ decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
   to the larger `verdicts` rowid, i.e. received last (A1 §4.6 C3).
   Outcome children are verdicts naming it by `outcome_of` plus legacy
   direct (`lineage` hop 1) children of type `outcome_resolution` that
-  carry no `outcome_of` relation (other relation kinds do not matter). A legacy child's outcome is `{status:
-  outcome_status, resolution}`. With no children the stored outcome
+  carry no `outcome_of` relation (other relation kinds do not matter).
+  A legacy child's outcome is `{status: outcome_status, resolution}`. With no children the stored outcome
   stands, including one set in place by `/override`.
 - `derived = {reversed, outcome_in_effect_id}`: `reversed` is true when
   any `reverses` relation names the verdict (C2, counted once).
