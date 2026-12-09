@@ -164,7 +164,8 @@ def _override_for(body: dict) -> Override:
 def _expected_child(original: dict, body: dict) -> dict:
     """Ruling 1's child, with the one-release legacy mirror."""
     vid = original["id"]
-    ts = datetime.fromisoformat(body["timestamp"])
+    # Core's created_at is UTC text (it filters and orders on it as text).
+    ts = datetime.fromisoformat(body["timestamp"]).astimezone(timezone.utc)
     outcome = Outcome(
         status="overridden",
         resolution=original["outcome"]["resolution"],
@@ -236,6 +237,17 @@ class TestChildRecord:
         assert resp.status_code == 200
         assert resp.json() == {"id": "d1", "status": "overridden"}
         assert _stored(store, "override-d1") == _expected_child(original, _body())
+
+    async def test_offset_event_time_is_stored_in_utc(self, store, client):
+        """created_at is compared and ordered as text, so a +05:30 event time
+        is written as its UTC instant; the Override keeps the wire value."""
+        original = _decision()
+        store.put_verdict(original)
+        body = _body(timestamp="2026-12-01T15:00:00+05:30")
+        assert (await client.post("/verdicts/d1/override", json=body)).status_code == 200
+        stored = _stored(store, "override-d1")
+        assert stored["created_at"] == "2026-12-01T09:30:00+00:00"
+        assert stored == _expected_child(original, body)
 
     async def test_reviewer_is_not_hashed(self, store, client):
         """CLAUDE.md rule 6: the sidecar is the privacy boundary."""

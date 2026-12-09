@@ -482,20 +482,22 @@ def _override_child(
     ``outcome_of`` relation whose outcome is ``overridden`` (reads give it
     as the outcome in effect, C3, so readers of ``outcome`` keep working).
     Timestamped at the reversal's own time, ``event.timestamp``, which C3
-    ranks on; ``original`` is the derived read, so ``resolution`` is that
+    ranks on, written in UTC because core filters, orders and retains on
+    ``created_at`` as text (the Override keeps the event's own value); ``original`` is the derived read, so ``resolution`` is that
     of the outcome in effect. Deterministic id ``override-<id>``.
     """
+    recorded_at = event.timestamp.astimezone(timezone.utc)
     return _child_of(
         original_id,
         original,
         child_id=f"override-{original_id}",
-        timestamp=event.timestamp,
+        timestamp=recorded_at,
         summary=f"Override of verdict {original_id}",
         outcome=Outcome(
             status="overridden",
             resolution=_outcome_resolution(original),
             override=override,
-            closed_at=event.timestamp,
+            closed_at=recorded_at,
         ),
         reasoning=event.reason,
         relations=[
