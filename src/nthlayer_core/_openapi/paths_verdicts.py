@@ -10,13 +10,13 @@ Documents the seven verdict endpoints exposed by nthlayer-core:
 - ``POST /verdicts/{verdict_id}/outcome`` — lineage-style resolution
   (creates a NEW ``outcome_resolution`` verdict naming the original by an
   ``outcome_of`` relation; original is never mutated).
+- ``POST /verdicts/{verdict_id}/override`` — mutation-style override
+  (opensrm-jmy.18); the one exception to immutability, invoked only
+  by the override-adapter sidecar via CAS.
 
 Every verdict read (GET /verdicts, /verdicts/{id}, /ancestors,
 /descendants) returns the outcome in effect and a ``derived`` block
 (opensrm-5lo1).
-- ``POST /verdicts/{verdict_id}/override`` — mutation-style override
-  (opensrm-jmy.18); the one exception to immutability, invoked only
-  by the override-adapter sidecar via CAS.
 
 Contributes the ``Verdict`` and ``EventEnvelope`` component schemas.
 All 4xx/5xx responses reference the shared ``ErrorEnvelope`` defined
@@ -424,8 +424,8 @@ PATHS: dict[str, dict] = {
                 "``parent_ids=[original_id]`` and top-level "
                 "``outcome_status``, ``resolution`` and ``reasoning``. The "
                 "original verdict is never mutated; reads of it return "
-                "the outcome in effect (opensrm-5lo1). The new verdict id defaults to ``out-<original_id>`` "
-                "if not supplied. Returns 404 if the original verdict does "
+                "the outcome in effect (opensrm-5lo1). The new verdict id "
+                "defaults to ``out-<original_id>`` if not supplied. Returns 404 if the original verdict does "
                 "not exist; 409 ``duplicate`` if the synthesized outcome "
                 "id is already taken."
             ),
@@ -744,7 +744,8 @@ SCHEMAS: dict[str, dict] = {
                     "effect (opensrm-5lo1): when the verdict has outcome "
                     "children (verdicts naming it by an ``outcome_of`` "
                     "relation, or legacy ``outcome_resolution`` children "
-                    "naming it in ``parent_ids``), the outcome of the one "
+                    "naming it in ``parent_ids`` with no ``outcome_of`` "
+                    "relation of their own), the outcome of the one "
                     "with the latest ``created_at``, equal timestamps going "
                     "to the one stored last (OpenSRM A1 §4.6 C3); a legacy "
                     "child's is ``{status: outcome_status, resolution}``. "

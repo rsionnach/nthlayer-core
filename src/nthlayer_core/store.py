@@ -702,7 +702,8 @@ class Store(VerdictStore):
                 (id_list, id_list),
             ).fetchall()
             for row in rows:
-                # Keyed by child id: a child found both ways counts once.
+                # Keyed by child id. NOT EXISTS keeps the two branches
+                # disjoint today; the key keeps a child counted once anyway.
                 candidates.setdefault(row["target_id"], {})[row["child_id"]] = (
                     row["received"],
                     json.loads(row["content"]),

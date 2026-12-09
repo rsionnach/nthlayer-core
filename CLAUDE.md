@@ -38,8 +38,8 @@ contract, or violate the "core is the only writer" invariant.
      `query_verdicts`, `ancestors_of` and `descendants_of` return each
      verdict's outcome in effect (latest outcome child by timestamp, ties to
      the later rowid, A1 §4.6 C3; legacy `parent_ids` children of type
-     `outcome_resolution` count) and a `derived` block `{reversed,
-     outcome_in_effect_id}` (C2). `Store.get` stays RAW: it feeds the
+     `outcome_resolution` with no `outcome_of` relation count) and a
+     `derived` block `{reversed, outcome_in_effect_id}` (C2). `Store.get` stays RAW: it feeds the
      override CAS, which must compare against the stored outcome. Do not
      route it through the derived read, and do not persist derived state.
    - **Mutation-style** (`POST /verdicts/{id}/override`, opensrm-jmy.18)

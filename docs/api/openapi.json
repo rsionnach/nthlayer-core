@@ -2233,7 +2233,7 @@
               "object",
               "null"
             ],
-            "description": "Outcome metadata. On reads this is the outcome in effect (opensrm-5lo1): when the verdict has outcome children (verdicts naming it by an ``outcome_of`` relation, or legacy ``outcome_resolution`` children naming it in ``parent_ids``), the outcome of the one with the latest ``created_at``, equal timestamps going to the one stored last (OpenSRM A1 \u00a74.6 C3); a legacy child's is ``{status: outcome_status, resolution}``. With no children, the stored outcome, which POST /verdicts/{id}/override may have set in place. The stored record is never changed by a read. No enum is enforced server-side.",
+            "description": "Outcome metadata. On reads this is the outcome in effect (opensrm-5lo1): when the verdict has outcome children (verdicts naming it by an ``outcome_of`` relation, or legacy ``outcome_resolution`` children naming it in ``parent_ids`` with no ``outcome_of`` relation of their own), the outcome of the one with the latest ``created_at``, equal timestamps going to the one stored last (OpenSRM A1 \u00a74.6 C3); a legacy child's is ``{status: outcome_status, resolution}``. With no children, the stored outcome, which POST /verdicts/{id}/override may have set in place. The stored record is never changed by a read. No enum is enforced server-side.",
             "additionalProperties": true
           },
           "derived": {

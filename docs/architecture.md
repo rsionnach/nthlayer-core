@@ -95,10 +95,11 @@ decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
 
 - `outcome`: when the verdict has outcome children, the outcome of the one
   in effect: latest timestamp (`created_at`, as an aware datetime, naive
-  read as UTC; one that does not parse ranks lowest), equal timestamps to the larger `verdicts` rowid, i.e. received
-  last (A1 §4.6 C3). Outcome children are verdicts naming it by
-  `outcome_of` plus legacy direct (`lineage` hop 1) children of type
-  `outcome_resolution`, deduped. A legacy child's outcome is `{status:
+  read as UTC; one that does not parse ranks lowest), equal timestamps
+  to the larger `verdicts` rowid, i.e. received last (A1 §4.6 C3).
+  Outcome children are verdicts naming it by `outcome_of` plus legacy
+  direct (`lineage` hop 1) children of type `outcome_resolution` that
+  carry no `outcome_of` relation (other relation kinds do not matter). A legacy child's outcome is `{status:
   outcome_status, resolution}`. With no children the stored outcome
   stands, including one set in place by `/override`.
 - `derived = {reversed, outcome_in_effect_id}`: `reversed` is true when
