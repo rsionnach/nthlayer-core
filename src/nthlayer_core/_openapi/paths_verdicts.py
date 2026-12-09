@@ -10,9 +10,10 @@ Documents the seven verdict endpoints exposed by nthlayer-core:
 - ``POST /verdicts/{verdict_id}/outcome`` — lineage-style resolution
   (creates a NEW ``outcome_resolution`` verdict naming the original by an
   ``outcome_of`` relation; original is never mutated).
-- ``POST /verdicts/{verdict_id}/override`` — mutation-style override
-  (opensrm-jmy.18); the one exception to immutability, invoked only
-  by the override-adapter sidecar via CAS.
+- ``POST /verdicts/{verdict_id}/override`` — records an operator
+  override as ONE child naming the original by ``reverses`` and
+  ``outcome_of`` (opensrm-9pz6); invoked by the override-adapter
+  sidecar. The original is never mutated.
 
 Every verdict read (GET /verdicts, /verdicts/{id}, /ancestors,
 /descendants) returns the outcome in effect and a ``derived`` block
@@ -542,22 +543,28 @@ PATHS: dict[str, dict] = {
     },
     "/verdicts/{verdict_id}/override": {
         "post": {
-            "summary": "Apply an operator override (mutation-style)",
+            "summary": "Record an operator override as a reversal child",
             "description": (
-                "Mutation-style override path (opensrm-jmy.18): mutates "
-                "the original verdict's ``outcome`` field in place via "
-                "CAS in ``Store.update_outcome``. Reads show that outcome "
-                "only while the verdict has no outcome children; once one "
-                "exists, the outcome in effect is the child's "
-                "(opensrm-5lo1, until opensrm-9pz6). The single exception to "
-                "verdict immutability and the ONLY endpoint that writes "
-                "back to an existing verdict. Intended for invocation by "
-                "the override-adapter sidecar exclusively — the sidecar "
-                "is the privacy boundary, so core trusts the wire "
-                "(``pre_redacted=True``). The body's ``decision_id`` MUST "
-                "match the path's ``verdict_id``; mismatch returns 400 "
-                "``decision_id_mismatch``. Returns 409 ``conflict`` if "
-                "the verdict is already overridden."
+                "Records the override as ONE child verdict, id "
+                "``override-{verdict_id}``, naming the original by a "
+                "``reverses`` relation and an ``outcome_of`` relation, "
+                "with ``outcome.status`` ``overridden`` and the override "
+                "in ``outcome.override``, timestamped at the event's "
+                "``timestamp`` (opensrm-9pz6; an override is an "
+                "``nthlayer.reversal``, OpenSRM A1 §4.6). The original is "
+                "never mutated; reads of it then give ``derived.reversed`` "
+                "true and the outcome in effect ``overridden``. Intended "
+                "for the override-adapter sidecar — the sidecar is the "
+                "privacy boundary, so core trusts the wire "
+                "(``pre_redacted=True``, reviewer not hashed). The body's "
+                "``decision_id`` must equal the verdict's stored "
+                "``decision_id`` when it has one, else the path's "
+                "``verdict_id``; otherwise 400 ``decision_id_mismatch``. "
+                "Decided on the outcome in effect, in one transaction with "
+                "the write: an already-reversed verdict answers 200 to an "
+                "identical replay (nothing written) and 409 ``conflict`` "
+                "to a different override; an outcome in effect that is not "
+                "pending is 422."
             ),
             "operationId": "postVerdictOverride",
             "tags": ["verdicts"],
@@ -568,8 +575,9 @@ PATHS: dict[str, dict] = {
                     "required": True,
                     "schema": {"type": "string"},
                     "description": (
-                        "Id of the verdict to override. Must match the "
-                        "body's decision_id."
+                        "Id of the verdict to override. The body's "
+                        "decision_id must be its stored decision_id, or "
+                        "this id when it has none."
                     ),
                 },
             ],
@@ -579,35 +587,51 @@ PATHS: dict[str, dict] = {
                     "application/json": {
                         "schema": {
                             "type": "object",
-                            "required": ["decision_id", "timestamp"],
+                            "required": [
+                                "decision_id", "service", "corrected_action", "reviewer",
+                            ],
                             "properties": {
                                 "decision_id": {
                                     "type": "string",
                                     "description": (
-                                        "Verdict id being overridden. "
-                                        "Must equal the path verdict_id."
+                                        "The decision being overridden: the "
+                                        "verdict's stored decision_id, or "
+                                        "the path verdict_id when it has none."
                                     ),
                                 },
-                                "timestamp": {
+                                "service": {"type": "string"},
+                                "corrected_action": {
                                     "type": "string",
-                                    "format": "date-time",
-                                    "description": (
-                                        "tz-aware ISO-8601 timestamp of "
-                                        "the override event."
-                                    ),
+                                    "description": "The action the reviewer substituted.",
                                 },
-                                "actor": {
+                                "reviewer": {
                                     "type": "string",
                                     "description": (
                                         "Operator identifier (already "
                                         "redacted by the sidecar)."
                                     ),
                                 },
+                                "original_action": {"type": ["string", "null"]},
                                 "reason": {
-                                    "type": "string",
+                                    "type": ["string", "null"],
                                     "description": (
                                         "Operator-supplied rationale "
                                         "(already redacted by the sidecar)."
+                                    ),
+                                },
+                                "confidence_at_decision": {
+                                    "type": ["number", "null"],
+                                    "minimum": 0,
+                                    "maximum": 1,
+                                },
+                                "source_system": {"type": ["string", "null"]},
+                                "timestamp": {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "description": (
+                                        "tz-aware ISO-8601 time of the "
+                                        "override; defaults to now. Part of "
+                                        "the replay identity."
                                     ),
                                 },
                             },
@@ -618,7 +642,10 @@ PATHS: dict[str, dict] = {
             },
             "responses": {
                 "200": {
-                    "description": "Override applied successfully.",
+                    "description": (
+                        "Override recorded, or an identical replay of the "
+                        "one on record (nothing written)."
+                    ),
                     "content": {
                         "application/json": {
                             "schema": {
@@ -637,8 +664,9 @@ PATHS: dict[str, dict] = {
                 },
                 "400": {
                     "description": (
-                        "``decision_id_mismatch`` — path verdict_id != "
-                        "body decision_id."
+                        "``decision_id_mismatch`` — body decision_id is "
+                        "not the verdict's stored decision_id (or, when it "
+                        "has none, the path verdict_id)."
                     ),
                     "content": {
                         "application/json": {
@@ -659,8 +687,10 @@ PATHS: dict[str, dict] = {
                 },
                 "409": {
                     "description": (
-                        "``conflict`` — CAS predicate rejected the write "
-                        "(verdict already overridden)."
+                        "``conflict`` — the verdict is already reversed "
+                        "by a different override (or, before opensrm-9pz6, "
+                        "overridden in place), or the child id is taken; "
+                        "nothing written."
                     ),
                     "content": {
                         "application/json": {
@@ -673,8 +703,7 @@ PATHS: dict[str, dict] = {
                         "``invalid_json`` (malformed body) or "
                         "``validation_error`` (override event failed "
                         "construction — bad timestamp, missing required "
-                        "fields, or fallthrough from ``apply_override_to_"
-                        "verdict``)."
+                        "fields — or the outcome in effect is not pending)."
                     ),
                     "content": {
                         "application/json": {
@@ -752,8 +781,9 @@ SCHEMAS: dict[str, dict] = {
                     "with the latest ``created_at``, equal timestamps going "
                     "to the one stored last (OpenSRM A1 §4.6 C3); a legacy "
                     "child's is ``{status: outcome_status, resolution}``. "
-                    "With no children, the stored outcome, which POST "
-                    "/verdicts/{id}/override may have set in place. The "
+                    "POST /verdicts/{id}/override writes such a child. With "
+                    "no children, the stored outcome (which an /override "
+                    "before opensrm-9pz6 may have set in place). The "
                     "stored record is never changed by a read. No enum is "
                     "enforced server-side."
                 ),
@@ -774,8 +804,14 @@ SCHEMAS: dict[str, dict] = {
                         "type": "boolean",
                         "description": (
                             "True when at least one verdict names this one "
-                            "by a ``reverses`` relation; further reversals "
-                            "do not count it again (A1 §4.6 C2)."
+                            "by a ``reverses`` relation (as the POST "
+                            "/verdicts/{id}/override child does); further "
+                            "reversals do not count it again (A1 §4.6 C2). "
+                            "Also true for a verdict an /override before "
+                            "opensrm-9pz6 set to ``overridden`` in place "
+                            "(stored ``outcome.status`` ``overridden``, the "
+                            "verdict naming nothing by ``outcome_of`` or "
+                            "``reverses``)."
                         ),
                     },
                     "outcome_in_effect_id": {

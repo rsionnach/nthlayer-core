@@ -21,7 +21,11 @@ The rules the reference encodes, for a verdict D:
   else {status: outcome_status, resolution: resolution}; with no outcome
   children, the stored outcome (absent stays absent).
 - ``derived`` = {reversed: some verdict has a {kind: reverses, id: D}
-  relation, outcome_in_effect_id: the in-effect child's id or None}.
+  relation, or D was overridden in place before opensrm-9pz6 (its stored
+  ``outcome`` is a mapping with status ``overridden`` and D itself names
+  nothing by ``outcome_of`` or ``reverses``: ruling 3 of 2026-12-09, a child
+  holding that status records its target's outcome, not its own);
+  outcome_in_effect_id: the in-effect child's id or None}.
 
 Fixture shapes come from the brief: decisions are common ``to_dict``
 verdicts (pending, or overridden in place) or legacy dicts with no
@@ -98,7 +102,14 @@ def reference(stored: list[dict[str, Any]]) -> dict[str, tuple[Any, dict[str, An
             )
             if canonical or legacy:
                 children.append((index, c))
-        reversed_ = any(_has_relation(v, "reverses", did) for v in stored)
+        stored_outcome = d.get("outcome")
+        in_place = (
+            isinstance(stored_outcome, dict)
+            and stored_outcome.get("status") == "overridden"
+            and not _has_relation(d, "outcome_of")
+            and not _has_relation(d, "reverses")
+        )
+        reversed_ = in_place or any(_has_relation(v, "reverses", did) for v in stored)
         if children:
             _, effect = max(children, key=lambda ic: _rank(ic[1], ic[0]))
             if isinstance(effect.get("outcome"), dict):
@@ -249,16 +260,31 @@ def child(shape: str, cid: str, target: str, other: str, n: int) -> list[dict[st
             cid, vtype="operator_note",
             relations=[Relation(kind="reverses", id=target, target_kind="verdict")],
         )]
+    if shape == "override":
+        # The /override child of opensrm-9pz6 (ruling 1, 2026-12-09): both a
+        # reverses and an outcome_of relation, outcome status overridden.
+        return [_verdict(
+            cid, vtype="outcome_resolution", parent_ids=[target],
+            relations=[
+                Relation(kind="reverses", id=target, target_kind="verdict"),
+                Relation(kind="outcome_of", id=target, target_kind="verdict"),
+            ],
+            outcome=Outcome(
+                status="overridden",
+                override=Override(by="op", action="reject", at=_BASE),
+                closed_at=_BASE,
+            ),
+        )]
     raise AssertionError(shape)
 
 
 SHAPES = (
     "canonical", "canonical_no_parent", "canonical_other_parent",
     "resolution_of_other", "legacy", "legacy_annotates", "legacy_two_parents",
-    "chain", "grandchild", "reverses",
+    "chain", "grandchild", "reverses", "override",
 )
 OUTCOME_SHAPES = ("canonical", "legacy", "legacy_annotates", "legacy_two_parents")
-assert len(SHAPES) == 10 and len(OUTCOME_SHAPES) == 4
+assert len(SHAPES) == 11 and len(OUTCOME_SHAPES) == 4
 
 
 def build(decisions: list[tuple[str, str]], children: list[tuple[str, str, Any]]) -> list[dict]:

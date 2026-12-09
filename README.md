@@ -30,7 +30,7 @@ The v1.5 architecture moved away from per-component SQLite databases for two rea
 
 ## HTTP API surface
 
-Core exposes the following resources. All responses are JSON. Verdicts are immutable — `POST /verdicts/{id}/outcome` creates a NEW `outcome_resolution` verdict naming the original by an `outcome_of` relation rather than mutating the original. Verdict reads return the outcome in effect (the latest outcome child, OpenSRM A1 §4.6 C3) and a `derived` block with `reversed` and `outcome_in_effect_id`.
+Core exposes the following resources. All responses are JSON. Verdicts are immutable — `POST /verdicts/{id}/outcome` creates a NEW `outcome_resolution` verdict naming the original by an `outcome_of` relation rather than mutating the original, and `POST /verdicts/{id}/override` likewise records a child naming it by `reverses` and `outcome_of`. Verdict reads return the outcome in effect (the latest outcome child, OpenSRM A1 §4.6 C3) and a `derived` block with `reversed` and `outcome_in_effect_id`.
 
 | Resource | Endpoints |
 |---|---|

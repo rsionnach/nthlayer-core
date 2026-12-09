@@ -541,8 +541,8 @@
     },
     "/verdicts/{verdict_id}/override": {
       "post": {
-        "summary": "Apply an operator override (mutation-style)",
-        "description": "Mutation-style override path (opensrm-jmy.18): mutates the original verdict's ``outcome`` field in place via CAS in ``Store.update_outcome``. Reads show that outcome only while the verdict has no outcome children; once one exists, the outcome in effect is the child's (opensrm-5lo1, until opensrm-9pz6). The single exception to verdict immutability and the ONLY endpoint that writes back to an existing verdict. Intended for invocation by the override-adapter sidecar exclusively \u2014 the sidecar is the privacy boundary, so core trusts the wire (``pre_redacted=True``). The body's ``decision_id`` MUST match the path's ``verdict_id``; mismatch returns 400 ``decision_id_mismatch``. Returns 409 ``conflict`` if the verdict is already overridden.",
+        "summary": "Record an operator override as a reversal child",
+        "description": "Records the override as ONE child verdict, id ``override-{verdict_id}``, naming the original by a ``reverses`` relation and an ``outcome_of`` relation, with ``outcome.status`` ``overridden`` and the override in ``outcome.override``, timestamped at the event's ``timestamp`` (opensrm-9pz6; an override is an ``nthlayer.reversal``, OpenSRM A1 \u00a74.6). The original is never mutated; reads of it then give ``derived.reversed`` true and the outcome in effect ``overridden``. Intended for the override-adapter sidecar \u2014 the sidecar is the privacy boundary, so core trusts the wire (``pre_redacted=True``, reviewer not hashed). The body's ``decision_id`` must equal the verdict's stored ``decision_id`` when it has one, else the path's ``verdict_id``; otherwise 400 ``decision_id_mismatch``. Decided on the outcome in effect, in one transaction with the write: an already-reversed verdict answers 200 to an identical replay (nothing written) and 409 ``conflict`` to a different override; an outcome in effect that is not pending is 422.",
         "operationId": "postVerdictOverride",
         "tags": [
           "verdicts"
@@ -555,7 +555,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Id of the verdict to override. Must match the body's decision_id."
+            "description": "Id of the verdict to override. The body's decision_id must be its stored decision_id, or this id when it has none."
           }
         ],
         "requestBody": {
@@ -566,25 +566,57 @@
                 "type": "object",
                 "required": [
                   "decision_id",
-                  "timestamp"
+                  "service",
+                  "corrected_action",
+                  "reviewer"
                 ],
                 "properties": {
                   "decision_id": {
                     "type": "string",
-                    "description": "Verdict id being overridden. Must equal the path verdict_id."
+                    "description": "The decision being overridden: the verdict's stored decision_id, or the path verdict_id when it has none."
+                  },
+                  "service": {
+                    "type": "string"
+                  },
+                  "corrected_action": {
+                    "type": "string",
+                    "description": "The action the reviewer substituted."
+                  },
+                  "reviewer": {
+                    "type": "string",
+                    "description": "Operator identifier (already redacted by the sidecar)."
+                  },
+                  "original_action": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Operator-supplied rationale (already redacted by the sidecar)."
+                  },
+                  "confidence_at_decision": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "source_system": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "timestamp": {
                     "type": "string",
                     "format": "date-time",
-                    "description": "tz-aware ISO-8601 timestamp of the override event."
-                  },
-                  "actor": {
-                    "type": "string",
-                    "description": "Operator identifier (already redacted by the sidecar)."
-                  },
-                  "reason": {
-                    "type": "string",
-                    "description": "Operator-supplied rationale (already redacted by the sidecar)."
+                    "description": "tz-aware ISO-8601 time of the override; defaults to now. Part of the replay identity."
                   }
                 },
                 "additionalProperties": true
@@ -594,7 +626,7 @@
         },
         "responses": {
           "200": {
-            "description": "Override applied successfully.",
+            "description": "Override recorded, or an identical replay of the one on record (nothing written).",
             "content": {
               "application/json": {
                 "schema": {
@@ -619,7 +651,7 @@
             }
           },
           "400": {
-            "description": "``decision_id_mismatch`` \u2014 path verdict_id != body decision_id.",
+            "description": "``decision_id_mismatch`` \u2014 body decision_id is not the verdict's stored decision_id (or, when it has none, the path verdict_id).",
             "content": {
               "application/json": {
                 "schema": {
@@ -639,7 +671,7 @@
             }
           },
           "409": {
-            "description": "``conflict`` \u2014 CAS predicate rejected the write (verdict already overridden).",
+            "description": "``conflict`` \u2014 the verdict is already reversed by a different override (or, before opensrm-9pz6, overridden in place), or the child id is taken; nothing written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -649,7 +681,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` (malformed body) or ``validation_error`` (override event failed construction \u2014 bad timestamp, missing required fields, or fallthrough from ``apply_override_to_verdict``).",
+            "description": "``invalid_json`` (malformed body) or ``validation_error`` (override event failed construction \u2014 bad timestamp, missing required fields \u2014 or the outcome in effect is not pending).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2233,7 +2265,7 @@
               "object",
               "null"
             ],
-            "description": "Outcome metadata. On reads this is the outcome in effect (opensrm-5lo1): when the verdict has outcome children (verdicts naming it by an ``outcome_of`` relation, or legacy ``outcome_resolution`` children naming it in ``parent_ids`` with no ``outcome_of`` relation of their own), the outcome of the one with the latest ``created_at``, equal timestamps going to the one stored last (OpenSRM A1 \u00a74.6 C3); a legacy child's is ``{status: outcome_status, resolution}``. With no children, the stored outcome, which POST /verdicts/{id}/override may have set in place. The stored record is never changed by a read. No enum is enforced server-side.",
+            "description": "Outcome metadata. On reads this is the outcome in effect (opensrm-5lo1): when the verdict has outcome children (verdicts naming it by an ``outcome_of`` relation, or legacy ``outcome_resolution`` children naming it in ``parent_ids`` with no ``outcome_of`` relation of their own), the outcome of the one with the latest ``created_at``, equal timestamps going to the one stored last (OpenSRM A1 \u00a74.6 C3); a legacy child's is ``{status: outcome_status, resolution}``. POST /verdicts/{id}/override writes such a child. With no children, the stored outcome (which an /override before opensrm-9pz6 may have set in place). The stored record is never changed by a read. No enum is enforced server-side.",
             "additionalProperties": true
           },
           "derived": {
@@ -2247,7 +2279,7 @@
             "properties": {
               "reversed": {
                 "type": "boolean",
-                "description": "True when at least one verdict names this one by a ``reverses`` relation; further reversals do not count it again (A1 \u00a74.6 C2)."
+                "description": "True when at least one verdict names this one by a ``reverses`` relation (as the POST /verdicts/{id}/override child does); further reversals do not count it again (A1 \u00a74.6 C2). Also true for a verdict an /override before opensrm-9pz6 set to ``overridden`` in place (stored ``outcome.status`` ``overridden``, the verdict naming nothing by ``outcome_of`` or ``reverses``)."
               },
               "outcome_in_effect_id": {
                 "type": [
