@@ -1,8 +1,8 @@
 # nthlayer-core — agent-facing commands
 
 Reliability-critical HTTP API server: verdict store, case management,
-change freezes, heartbeats, component state, manifests, suppressions,
-overrides. Python + Starlette + Uvicorn, stateful, no LLM.
+change freezes, deploy and config changes, heartbeats, component state,
+manifests, suppressions, overrides. Python + Starlette + Uvicorn, stateful, no LLM.
 
 ## Stack
 

@@ -1302,6 +1302,7 @@ routes = [
     Route("/assessments", post_assessment, methods=["POST"]),
     Route("/assessments", get_assessments, methods=["GET"]),
 
+    # Deploy and config changes
     Route("/changes", post_change, methods=["POST"]),
     Route("/changes", get_changes, methods=["GET"]),
     # Cases

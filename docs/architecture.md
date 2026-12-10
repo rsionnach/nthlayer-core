@@ -145,7 +145,7 @@ Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
 | Method | Path | Response |
 |--------|------|----------|
 | `POST` | `/changes` | Envelope or raw. 201 `{id}` new \| 200 `{id, duplicate: true}` same id, identical content (received_at aside) \| 409 `change_conflict` `{id}` \| 422 `change_invalid` `{field, message}` (including text that is not valid Unicode, e.g. a lone surrogate) \| 422 `invalid_json` \| 400 `envelope_invalid`. |
-| `GET` | `/changes` | `{changes, truncated, next_offset}`. Required: `service` (repeatable), `occurred_after`, `occurred_before` (ISO 8601 with timezone, inclusive); optional `environment`, `limit` (default 100, at least 1, capped at 1000; `truncated` is against the capped limit), `offset`. Newest first, ties by id; a change stored mid-paging can repeat a row on the next page (never skip one), so dedupe by `id`. Empty `environment` is refused. 422 `change_query_invalid` `{param, message}`. |
+| `GET` | `/changes` | `{changes, truncated, next_offset}`. Required: `service` (repeatable), `occurred_after`, `occurred_before` (ISO 8601 with timezone, inclusive); optional `environment`, `limit` (default 100, at least 1, capped at 1000; `truncated` is against the capped limit), `offset`. Newest first, ties by id; a change stored mid-paging can repeat a row on the next page (never skip one), so dedupe by `id`. Each change's `service` is returned as posted (possibly a ref form): normalize before comparing. Empty `environment` is refused. 422 `change_query_invalid` `{param, message}`; 422 `invalid_parameter` for a bad `limit`/`offset`. |
 
 ### Cases
 

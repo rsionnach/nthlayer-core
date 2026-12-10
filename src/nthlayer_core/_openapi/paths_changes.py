@@ -18,7 +18,8 @@ PATHS: dict[str, dict] = {
                 "Stores a deploy, config, flag, infra or other change. Accepts "
                 "a CloudEvents v1.0 envelope (auto-detected via top-level "
                 "``specversion``; type ``io.nthlayer.change.<change_type>.v1``) "
-                "or a raw change. The record is validated by nthlayer-common's "
+                "or a raw change; the envelope's ``type`` is not checked against "
+                "the record's ``change_type``. The record is validated by nthlayer-common's "
                 "``parse_change``; core sets ``received_at`` and ignores one "
                 "sent by the caller. Re-sending an id with identical content "
                 "is a no-op (200); with different content it is 409 "
@@ -97,7 +98,10 @@ PATHS: dict[str, dict] = {
                 "against the capped limit, and ``next_offset`` is where the "
                 "next page starts. A change stored mid-paging with a newer "
                 "``occurred_at`` shifts later pages down by one, so a row can "
-                "appear on two pages (never on none): dedupe by ``id``."
+                "appear on two pages (never on none): dedupe by ``id``. Each "
+                "change's ``service`` is returned as posted, which may be a "
+                "ref form; apply nthlayer-common's ``normalize_service_ref`` "
+                "before comparing it with a bare name."
             ),
             "operationId": "getChanges",
             "tags": ["changes"],

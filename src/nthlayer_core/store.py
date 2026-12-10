@@ -66,7 +66,7 @@ CREATE INDEX idx_relations_target_kind ON relations(target_id, kind);
 # (normalize_service_ref), so a change posted under a ref form is found by
 # either form; `occurred_at` holds _utc_key's fixed-width UTC text, so text
 # comparison and ordering are instant comparison and ordering. `content` is
-# the stored record as sent, with core's received_at. Created by _migrate,
+# change_to_dict's record (service as posted), with core's received_at. Created by _migrate,
 # like relations, so a 1.6.0 database gains it in one write transaction.
 _CHANGES_DDL = """
 CREATE TABLE IF NOT EXISTS changes (
