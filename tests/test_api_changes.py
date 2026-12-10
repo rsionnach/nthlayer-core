@@ -150,7 +150,7 @@ class TestGetChanges:
         assert resp.json()["detail"]["param"] == missing
 
     @pytest.mark.parametrize("bound", ["occurred_after", "occurred_before"])
-    @pytest.mark.parametrize("value", ["2026-12-10T00:00:00", "yesterday"])
+    @pytest.mark.parametrize("value", ["2026-12-10T00:00:00", "yesterday", "0001-01-01T00:00:00+01:00"])
     async def test_get_rejects_bad_bounds(self, client, bound, value):
         resp = await _get(client, **{bound: value})
         assert resp.status_code == 422
@@ -193,6 +193,13 @@ class TestGetChanges:
         assert len(body["changes"]) == LIMIT_CAP == 1000
         assert body["truncated"] is True
         assert body["next_offset"] == 1000
+
+    @pytest.mark.parametrize("limit", [0, -1])
+    async def test_get_rejects_limit_below_one(self, client, limit):
+        await client.post("/changes", json=_change())
+        resp = await _get(client, limit=limit)
+        assert resp.status_code == 422
+        assert resp.json()["error"] == "invalid_parameter"
 
     @pytest.mark.parametrize("offset", [-1, 2**63])
     async def test_get_rejects_offset_out_of_range(self, client, offset):

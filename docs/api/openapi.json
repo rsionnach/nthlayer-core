@@ -1527,11 +1527,11 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Page size. The server clamps requests above 1000 silently.",
+            "description": "Page size, at least 1 (0 could never advance a page). The server clamps requests above 1000 silently.",
             "schema": {
               "type": "integer",
               "default": 100,
-              "minimum": 0,
+              "minimum": 1,
               "maximum": 1000
             }
           },

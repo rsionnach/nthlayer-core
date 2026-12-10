@@ -141,7 +141,7 @@ class TestQueryChanges:
         assert _ids(_query(store, services=["component:payments/checkout"])[0]) == ["ref", "bare"]
 
     @pytest.mark.parametrize("bound", ["occurred_after", "occurred_before"])
-    @pytest.mark.parametrize("value", ["2026-12-10T00:00:00", "yesterday", ""])
+    @pytest.mark.parametrize("value", ["2026-12-10T00:00:00", "yesterday", "", "0001-01-01T00:00:00+01:00"])
     def test_bad_bound_raises_value_error(self, store, bound, value):
         with pytest.raises(ValueError):
             _query(store, **{bound: value})

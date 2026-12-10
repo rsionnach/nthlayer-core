@@ -783,10 +783,22 @@ async def get_changes(request: Request) -> JSONResponse:
             return _change_query_invalid(name, "not an ISO 8601 timestamp")
         if bound.tzinfo is None or bound.utcoffset() is None:
             return _change_query_invalid(name, "timezone required")
+        try:
+            bound.astimezone(timezone.utc)
+        except OverflowError:
+            # e.g. 0001-01-01T00:00:00+01:00, which has no UTC equivalent
+            return _change_query_invalid(name, "out of range in UTC")
         bounds[name] = value
     limit, err = _parse_int_param(params, "limit", 100, max_value=LIMIT_CAP)
     if err:
         return err
+    if limit < 1:
+        # limit=0 would report truncated with next_offset == offset, and a
+        # caller paging by next_offset would never advance.
+        return JSONResponse(
+            {"error": "invalid_parameter", "detail": {"param": "limit", "message": "must be at least 1"}},
+            status_code=422,
+        )
     offset, err = _parse_int_param(params, "offset", 0)
     if err:
         return err

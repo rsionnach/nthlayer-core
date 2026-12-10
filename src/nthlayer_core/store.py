@@ -99,12 +99,16 @@ def _utc_key(timestamp: str) -> str:
     isoformat() spellings (``...:00.500000`` vs ``...:01``) only do by luck.
 
     Raises:
-        ValueError: not ISO 8601, or no timezone.
+        ValueError: not ISO 8601, no timezone, or no UTC equivalent.
     """
     parsed = datetime.fromisoformat(timestamp)
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"timestamp {timestamp!r} has no timezone")
-    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    try:
+        utc = parsed.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"timestamp {timestamp!r} is out of range in UTC") from exc
+    return utc.isoformat(timespec="microseconds")
 
 
 def _without_received_at(record: dict[str, Any]) -> dict[str, Any]:

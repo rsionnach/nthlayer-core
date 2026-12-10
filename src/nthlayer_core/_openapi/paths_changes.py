@@ -134,8 +134,11 @@ PATHS: dict[str, dict] = {
                     "name": "limit",
                     "in": "query",
                     "required": False,
-                    "description": "Page size. The server clamps requests above 1000 silently.",
-                    "schema": {"type": "integer", "default": 100, "minimum": 0, "maximum": 1000},
+                    "description": (
+                        "Page size, at least 1 (0 could never advance a page). "
+                        "The server clamps requests above 1000 silently."
+                    ),
+                    "schema": {"type": "integer", "default": 100, "minimum": 1, "maximum": 1000},
                 },
                 {
                     "name": "offset",
