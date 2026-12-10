@@ -12,6 +12,10 @@ this checkout out of the environment, so the Store imported is the wheel's:
         python tests/fixtures/make_released_db.py tests/fixtures/released-4.0.12.sqlite3
 
 The extension is .sqlite3 because .gitignore excludes *.db.
+
+Files made this way: released-4.0.12.sqlite3 (schema 1.5.0, opensrm-youu)
+and released-4.3.0.sqlite3 (schema 1.6.0, tests/test_store_changes.py,
+opensrm-l6qh.2).
 """
 
 from __future__ import annotations
