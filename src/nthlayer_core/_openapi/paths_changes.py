@@ -95,7 +95,9 @@ PATHS: dict[str, dict] = {
                 "prefix is stripped on both sides. Never truncates silently: "
                 "``truncated`` says more rows match past this page, computed "
                 "against the capped limit, and ``next_offset`` is where the "
-                "next page starts."
+                "next page starts. A change stored mid-paging with a newer "
+                "``occurred_at`` shifts later pages down by one, so a row can "
+                "appear on two pages (never on none): dedupe by ``id``."
             ),
             "operationId": "getChanges",
             "tags": ["changes"],
@@ -127,7 +129,7 @@ PATHS: dict[str, dict] = {
                     "name": "environment",
                     "in": "query",
                     "required": False,
-                    "description": "Only changes in this environment.",
+                    "description": "Only changes in this environment; must not be empty.",
                     "schema": {"type": "string"},
                 },
                 {

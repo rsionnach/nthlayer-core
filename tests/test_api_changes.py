@@ -9,6 +9,7 @@ parameter shape (service repeated once per entry).
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -130,6 +131,28 @@ class TestPostChange:
         assert resp.status_code == 422
         assert resp.json()["error"] == "invalid_json"
 
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("id", "chg-\ud800"),
+            ("service", "checkout\ud800"),
+            ("environment", "prod\udfff"),
+            ("summary", "deploy \ud800"),
+            ("source", "ci\ud800"),
+            ("details", {"note": "bad \ud800"}),
+            ("details", {"bad \ud800 key": "v"}),
+        ],
+    )
+    async def test_post_lone_surrogate_422_and_get_unharmed(self, client, field, value):
+        # Lone surrogates are legal JSON escapes; sent as raw text so the
+        # body carries the \\ud800 escape a real sender would.
+        body = json.dumps(_change(**{field: value}))
+        resp = await client.post("/changes", content=body, headers={"content-type": "application/json"})
+        assert resp.status_code == 422
+        assert resp.json()["error"] == "change_invalid"
+        assert resp.json()["detail"]["field"] == field
+        assert (await _get(client)).status_code == 200
+
     async def test_post_ignores_sender_received_at(self, client):
         before = datetime.now(timezone.utc)
         await client.post("/changes", json=_change(received_at="1999-01-01T00:00:00Z"))
@@ -193,6 +216,11 @@ class TestGetChanges:
         assert len(body["changes"]) == LIMIT_CAP == 1000
         assert body["truncated"] is True
         assert body["next_offset"] == 1000
+
+    async def test_get_rejects_empty_environment(self, client):
+        resp = await _get(client, environment="")
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["param"] == "environment"
 
     @pytest.mark.parametrize("limit", [0, -1])
     async def test_get_rejects_limit_below_one(self, client, limit):

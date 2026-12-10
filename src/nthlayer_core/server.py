@@ -12,6 +12,7 @@ Outcome resolution writes a NEW verdict naming the original by an
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone
 
@@ -701,6 +702,21 @@ async def get_assessments(request: Request) -> JSONResponse:
 # -- Deploy and config changes (opensrm-l6qh.2) --
 
 
+def _first_unencodable_field(change: dict) -> str | None:
+    """The first field holding text that is not valid Unicode, or None.
+
+    JSON allows a lone surrogate (``"\\ud800"``); json.dumps would store it
+    escaped, and every GET /changes whose page held the row would then fail
+    to encode its response. Refused at the door instead, field by field.
+    """
+    for field, value in change.items():
+        try:
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:
+            return field
+    return None
+
+
 async def post_change(request: Request) -> JSONResponse:
     """Store a deploy, config, flag or infra change.
 
@@ -730,6 +746,16 @@ async def post_change(request: Request) -> JSONResponse:
             {
                 "error": "change_invalid",
                 "detail": {"field": e.field, "message": str(e)},
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
+    unencodable = _first_unencodable_field(change)
+    if unencodable is not None:
+        return JSONResponse(
+            {
+                "error": "change_invalid",
+                "detail": {"field": unencodable, "message": f"{unencodable}: not valid Unicode"},
                 "envelope_version": envelope_version,
             },
             status_code=422,
@@ -770,6 +796,11 @@ async def get_changes(request: Request) -> JSONResponse:
     """
     params = request.query_params
     services = [s for s in params.getlist("service") if s]
+    environment = params.get("environment")
+    if environment == "":
+        # common's parse_change refuses an empty environment, so none is
+        # stored; an empty filter could only ever match nothing.
+        return _change_query_invalid("environment", "must not be empty")
     if not services:
         return _change_query_invalid("service", "at least one service is required")
     bounds: dict[str, str] = {}
@@ -814,7 +845,7 @@ async def get_changes(request: Request) -> JSONResponse:
             services=services,
             occurred_after=bounds["occurred_after"],
             occurred_before=bounds["occurred_before"],
-            environment=params.get("environment"),
+            environment=environment,
             limit=limit,
             offset=offset,
         )
