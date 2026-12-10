@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.4.0](https://github.com/rsionnach/nthlayer-core/compare/v4.3.0...v4.4.0) (2026-12-10)
+
+
+### Features
+
+* **api:** add /changes (opensrm-l6qh.2) ([ba5885d](https://github.com/rsionnach/nthlayer-core/commit/ba5885d20a5e73682c70b5d6e517e944fed374ed))
+* **store:** add changes table (opensrm-l6qh.2) ([0a79de5](https://github.com/rsionnach/nthlayer-core/commit/0a79de5f6554d37b7db6ce8413bc4fed926c974b))
+
+
+### Documentation
+
+* advisory fold-in for /changes (opensrm-l6qh.2) ([291f2ec](https://github.com/rsionnach/nthlayer-core/commit/291f2ecbf9714a2e4652bd715fd37dd351e84259))
+
 ## [4.3.0](https://github.com/rsionnach/nthlayer-core/compare/v4.2.0...v4.3.0) (2026-12-09)
 
 
