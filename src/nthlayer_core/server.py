@@ -12,6 +12,7 @@ Outcome resolution writes a NEW verdict naming the original by an
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone
 
@@ -23,6 +24,7 @@ from starlette.routing import Route
 import uvicorn
 
 from nthlayer_common.api_client import VERDICT_ORDER_HEADER, VERDICT_ORDERS
+from nthlayer_common.changes import ChangeValidationError, change_to_dict, parse_change
 from nthlayer_common.overrides import OverrideEvent, OverridePrivacyConfig
 # Private in common, imported deliberately: /override must build the
 # Override exactly as common's in-place path did (opensrm-9pz6).
@@ -43,6 +45,7 @@ from nthlayer_core.store import (
     OVERRIDE_CONFLICT,
     OVERRIDE_NOT_FOUND,
     OVERRIDE_NOT_OPEN,
+    ChangeConflict,
     InvalidComponentState,
     Store,
     parse_relations,
@@ -696,6 +699,165 @@ async def get_assessments(request: Request) -> JSONResponse:
     return JSONResponse(results)
 
 
+# -- Deploy and config changes (opensrm-l6qh.2) --
+
+
+def _first_unencodable_field(change: dict) -> str | None:
+    """The first field holding text that is not valid Unicode, or None.
+
+    JSON allows a lone surrogate (``"\\ud800"``); json.dumps would store it
+    escaped, and every GET /changes whose page held the row would then fail
+    to encode its response. Refused at the door instead, field by field.
+    """
+    for field, value in change.items():
+        try:
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:
+            return field
+    return None
+
+
+async def post_change(request: Request) -> JSONResponse:
+    """Store a deploy, config, flag or infra change.
+
+    Envelope or raw dict, as POST /assessments. The record is validated by
+    nthlayer-common's parse_change (422 ``change_invalid`` naming the
+    field); core sets ``received_at``, never the sender. 201 for a new id,
+    200 ``duplicate`` for the same id with identical content (a retry),
+    409 ``change_conflict`` for the same id with different content.
+    """
+    body, err = await _parse_json_body(request)
+    if err:
+        return err
+
+    if _looks_like_envelope(body):
+        record, env_err = _unwrap_envelope(body)
+        if env_err:
+            return env_err
+        envelope_version: str | None = "1.0"
+    else:
+        record = body
+        envelope_version = None
+
+    try:
+        change = change_to_dict(parse_change(record))
+    except ChangeValidationError as e:
+        return JSONResponse(
+            {
+                "error": "change_invalid",
+                "detail": {"field": e.field, "message": str(e)},
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
+    unencodable = _first_unencodable_field(change)
+    if unencodable is not None:
+        return JSONResponse(
+            {
+                "error": "change_invalid",
+                "detail": {"field": unencodable, "message": f"{unencodable}: not valid Unicode"},
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
+    change["received_at"] = datetime.now(timezone.utc).isoformat()
+
+    try:
+        outcome = _get_store().put_change(change)
+    except ChangeConflict as e:
+        return JSONResponse(
+            {"error": "change_conflict", "detail": {"id": e.change_id}},
+            status_code=409,
+        )
+    except Exception as e:
+        return _store_error_response("post_change", e, change_id=change["id"])
+    if outcome == "duplicate":
+        return JSONResponse({"id": change["id"], "duplicate": True}, status_code=200)
+    return JSONResponse({"id": change["id"]}, status_code=201)
+
+
+_SQLITE_MAX_INT = 2**63 - 1
+
+
+def _change_query_invalid(param: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": "change_query_invalid", "detail": {"param": param, "message": message}},
+        status_code=422,
+    )
+
+
+async def get_changes(request: Request) -> JSONResponse:
+    """Changes to any of the ``service`` params in an inclusive time range.
+
+    ``service`` (repeatable), ``occurred_after`` and ``occurred_before``
+    are required. ``limit`` is capped at LIMIT_CAP; ``truncated`` is
+    computed against the capped limit, and ``next_offset`` says where the
+    next page starts, so no row is dropped without the caller knowing.
+    """
+    params = request.query_params
+    services = [s for s in params.getlist("service") if s]
+    environment = params.get("environment")
+    if environment == "":
+        # common's parse_change refuses an empty environment, so none is
+        # stored; an empty filter could only ever match nothing.
+        return _change_query_invalid("environment", "must not be empty")
+    if not services:
+        return _change_query_invalid("service", "at least one service is required")
+    bounds: dict[str, str] = {}
+    for name in ("occurred_after", "occurred_before"):
+        value = params.get(name)
+        if not value:
+            return _change_query_invalid(name, "required")
+        try:
+            bound = datetime.fromisoformat(value)
+        except ValueError:
+            return _change_query_invalid(name, "not an ISO 8601 timestamp")
+        if bound.tzinfo is None or bound.utcoffset() is None:
+            return _change_query_invalid(name, "timezone required")
+        try:
+            bound.astimezone(timezone.utc)
+        except OverflowError:
+            # e.g. 0001-01-01T00:00:00+01:00, which has no UTC equivalent
+            return _change_query_invalid(name, "out of range in UTC")
+        bounds[name] = value
+    limit, err = _parse_int_param(params, "limit", 100, max_value=LIMIT_CAP)
+    if err:
+        return err
+    if limit < 1:
+        # limit=0 would report truncated with next_offset == offset, and a
+        # caller paging by next_offset would never advance.
+        return JSONResponse(
+            {"error": "invalid_parameter", "detail": {"param": "limit", "message": "must be at least 1"}},
+            status_code=422,
+        )
+    offset, err = _parse_int_param(params, "offset", 0)
+    if err:
+        return err
+    if offset > _SQLITE_MAX_INT:
+        # SQLite integers are 64-bit; a larger offset would be a 500.
+        return JSONResponse(
+            {"error": "invalid_parameter", "detail": {"param": "offset", "message": "too large"}},
+            status_code=422,
+        )
+
+    try:
+        rows, truncated = _get_store().query_changes(
+            services=services,
+            occurred_after=bounds["occurred_after"],
+            occurred_before=bounds["occurred_before"],
+            environment=environment,
+            limit=limit,
+            offset=offset,
+        )
+    except Exception as e:
+        return _store_error_response("get_changes", e)
+    return JSONResponse({
+        "changes": rows,
+        "truncated": truncated,
+        "next_offset": offset + len(rows) if truncated else None,
+    })
+
+
 # -- Cases --
 
 # Priority derivation: blast_radius × incident context.
@@ -1139,6 +1301,10 @@ routes = [
     # Assessments
     Route("/assessments", post_assessment, methods=["POST"]),
     Route("/assessments", get_assessments, methods=["GET"]),
+
+    # Deploy and config changes
+    Route("/changes", post_change, methods=["POST"]),
+    Route("/changes", get_changes, methods=["GET"]),
     # Cases
     Route("/cases", post_case, methods=["POST"]),
     Route("/cases", get_cases, methods=["GET"]),

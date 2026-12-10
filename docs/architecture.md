@@ -53,7 +53,7 @@ nthlayer-core/
                   # decision_id, else the verdict id).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
-                  # 11-table schema v1.6.0, WAL mode.
+                  # 12-table schema v1.7.0, WAL mode.
   tests/          # Full HTTP API + store + retention test suite
   tests/smoke/    # Walks every module via pkgutil + asserts every
                   # __all__ resolves; asserts CLI on PATH + --help
@@ -137,6 +137,16 @@ one: it is the VerdictStore round-trip of what was written.
 | `POST` | `/assessments` | 201 `{id}` \| 422 missing_fields (required: id, service, kind, created_at) \| 409 duplicate. |
 | `GET` | `/assessments` | list; query params: `service`, `kind`, `limit` (default 100). |
 
+### Deploy and config changes [opensrm-l6qh.2]
+
+Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
+`parse_change`; core sets `received_at` and ignores a sender's.
+
+| Method | Path | Response |
+|--------|------|----------|
+| `POST` | `/changes` | Envelope or raw. 201 `{id}` new \| 200 `{id, duplicate: true}` same id, identical content (received_at aside) \| 409 `change_conflict` `{id}` \| 422 `change_invalid` `{field, message}` (including text that is not valid Unicode, e.g. a lone surrogate) \| 422 `invalid_json` \| 400 `envelope_invalid`. |
+| `GET` | `/changes` | `{changes, truncated, next_offset}`. Required: `service` (repeatable), `occurred_after`, `occurred_before` (ISO 8601 with timezone, inclusive); optional `environment`, `limit` (default 100, at least 1, capped at 1000; `truncated` is against the capped limit), `offset`. Newest first, ties by id; a change stored mid-paging can repeat a row on the next page (never skip one), so dedupe by `id`. Each change's `service` is returned as posted (possibly a ref form): normalize before comparing. Empty `environment` is refused. 422 `change_query_invalid` `{param, message}`; 422 `invalid_parameter` for a bad `limit`/`offset`. |
+
 ### Cases
 
 | Method | Path | Response |
@@ -206,12 +216,12 @@ Uses a lookup dict, not regex.
 
 - `GET /health` → `{"status": "ok"}` — liveness check.
 
-## Store (SQLite, v1.6.0 schema)
+## Store (SQLite, v1.7.0 schema)
 
 Unified SQLite store, **owned exclusively by the core process**.
 Workers and bench access via the HTTP API — never directly.
 
-### Tables (11)
+### Tables (12)
 
 | Table | Purpose |
 |-------|---------|
@@ -225,6 +235,7 @@ Workers and bench access via the HTTP API — never directly.
 | `rekor_anchors` | Forward-compat for v2 Rekor anchoring (empty in v1.5). |
 | `lineage` | Pre-computed transitive closure of `parent_ids`, the verdict-to-verdict chain only. |
 | `relations` | One row per entry of a verdict's typed `relations` (`source_id`, `kind`, `target_id`, `target_kind`), indexed by target and kind; not joined to `verdicts`, so assessment targets are kept. Added in 1.6.0, which backfills it from stored verdicts (entries common's `Relation` refuses are skipped and logged as `core_relations_backfill_skipped`) [opensrm-gz58]. |
+| `changes` | Deploy and config changes (`id`, `service`, `environment`, `change_type`, `occurred_at`, `received_at`, `content`), indexed by `(service, occurred_at)`. `service` is the bare name (`normalize_service_ref`) and `occurred_at` fixed-width UTC text, so ref forms match and text order is instant order. Never pruned (spec: no retention in v1). Added in 1.7.0 by `_migrate` [opensrm-l6qh.2]. |
 | `schema_meta` | Schema version tracking. |
 
 ### Design decisions
@@ -313,6 +324,11 @@ Core-specific methods (not on the VerdictStore ABC):
   and the insert of `/override`, in one `BEGIN IMMEDIATE` transaction
   (see the override child above). `build_child` gets the derived read.
 - `put_assessment` / `get_assessment` / `query_assessments`.
+- `put_change(change)` → `"created" | "duplicate"`, raises `ChangeConflict`
+  (check and insert in one `BEGIN IMMEDIATE`); `query_changes(*, services,
+  occurred_after, occurred_before, environment, limit, offset)` →
+  `(rows, truncated)`, raises `ValueError` on a bound without a timezone or
+  empty `services` [opensrm-l6qh.2].
 - `put_case(case)` → `str`; `get_case(id)` → `dict | None`;
   `query_cases(*, state, priority, service, limit=100)` →
   `list[dict]`.
@@ -434,6 +450,11 @@ Core-specific methods (not on the VerdictStore ABC):
   (empty / nonexistent dir, invalid yaml skipped).
 - `test_store.py` — schema, verdicts, lineage, cases, freezes,
   heartbeats, component state.
+- `test_store_changes.py` / `test_api_changes.py` (opensrm-l6qh.2) —
+  idempotent and conflicting puts, inclusive UTC ranges from offset
+  input, equal-timestamp paging, ref-form services, the 1.6.0 → 1.7.0
+  upgrade from `tests/fixtures/released-4.3.0.sqlite3`; the route
+  contract, envelope and raw, truncation against the capped limit.
 - `test_relations.py` (opensrm-gz58) — the ruling's relation table vs
   common's, indexing by kind, malformed relations (store and POST),
   retention by kind, the kept-set closure (TestRetentionClosure,

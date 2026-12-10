@@ -21,6 +21,7 @@ from typing import Any
 
 from nthlayer_core._openapi import (
     paths_assessments_cases,
+    paths_changes,
     paths_health,
     paths_other,
     paths_verdicts,
@@ -31,6 +32,7 @@ _FRAGMENTS = [
     paths_health,
     paths_verdicts,
     paths_assessments_cases,
+    paths_changes,
     paths_other,
 ]
 

@@ -1,8 +1,8 @@
 # nthlayer-core
 
 Reliability-critical HTTP API server: verdict store, case management,
-change freezes, heartbeats, component state, manifests, suppressions,
-overrides. Python + Starlette + Uvicorn, **stateful, no LLM**.
+change freezes, deploy and config changes, heartbeats, component state,
+manifests, suppressions, overrides. Python + Starlette + Uvicorn, **stateful, no LLM**.
 
 The single writer to the SQLite store. Workers and bench access it
 exclusively via this API — never via direct store access.
@@ -111,7 +111,8 @@ contract, or violate the "core is the only writer" invariant.
 
 9. **Retention has guards.** `run_retention` defaults:
    verdicts/cases=365d, assessments/change_freezes/suppressions=90d,
-   heartbeats=1d. `rekor_anchors` never pruned. Active change
+   heartbeats=1d. `rekor_anchors` and `changes` (deploy and config
+   changes, opensrm-l6qh.2) never pruned. Active change
    freezes always preserved. A verdict is only pruned when old AND no
    kept verdict reaches it. The kept set is a fixpoint: the verdicts
    inside the window and those a case references, closed under chain

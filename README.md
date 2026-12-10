@@ -36,6 +36,7 @@ Core exposes the following resources. All responses are JSON. Verdicts are immut
 |---|---|
 | Verdicts | `POST /verdicts`, `GET /verdicts`, `GET /verdicts/{id}`, `GET /verdicts/{id}/ancestors`, `GET /verdicts/{id}/descendants`, `POST /verdicts/{id}/outcome` |
 | Assessments | `POST /assessments`, `GET /assessments` |
+| Deploy and config changes | `POST /changes`, `GET /changes` |
 | Cases | `POST /cases`, `GET /cases`, `GET /cases/{id}`, `PUT /cases/{id}/lease`, `DELETE /cases/{id}/lease`, `PUT /cases/{id}/resolve` |
 | Change freezes | `POST /change-freezes`, `GET /change-freezes`, `PUT /change-freezes/{name}/lift` |
 | Heartbeats | `POST /heartbeats`, `GET /heartbeats` |
@@ -66,9 +67,9 @@ Cases without an explicit `priority` are derived from `blast_radius` + `has_acti
 
 For step-by-step deployment, troubleshooting, and Litestream hardening, see [`docs/deploying.md`](docs/deploying.md).
 
-## Schema (v1.6.0)
+## Schema (v1.7.0)
 
-11 tables, string IDs, JSON TEXT content:
+12 tables, string IDs, JSON TEXT content:
 
 - `verdicts` — immutable records with lineage
 - `assessments` — non-decision component outputs
@@ -80,6 +81,7 @@ For step-by-step deployment, troubleshooting, and Litestream hardening, see [`do
 - `rekor_anchors` — empty in v1.5; populated in v2 (forward-compat)
 - `lineage` — pre-computed transitive closure of `parent_ids` (the verdict chain) for fast ancestor/descendant queries
 - `relations` — typed relations (`outcome_of`, `reverses`, `annotates`, `cause`, `evidence`, `trigger`) indexed by target and kind
+- `changes` — deploy and config changes posted to `/changes`, for correlate to attach to breaches; never pruned
 - `schema_meta` — schema version
 
 WAL mode + `PRAGMA synchronous=NORMAL` + `busy_timeout=5000`. Thread-local connection pool. `BEGIN IMMEDIATE` for all writes. Retention is policy-driven (a verdict is only pruned when old AND no kept verdict reaches it: the kept set starts with the verdicts inside the window and those a case references, and takes in their chain ancestors and every verdict they name by `outcome_of`, `reverses`, `annotates` or `cause`, to a fixpoint); `rekor_anchors` are never pruned.

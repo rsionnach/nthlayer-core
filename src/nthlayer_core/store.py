@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+from nthlayer_common.changes import normalize_service_ref
+
 # Private in common, imported deliberately: which outcomes an override may
 # replace stays common's rule, as it was for the in-place path (opensrm-9pz6).
 from nthlayer_common.overrides.ingestion import _OPEN_FOR_OVERRIDE
@@ -38,7 +40,7 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.6.0"
+SCHEMA_VERSION = "1.7.0"
 
 _log = structlog.get_logger(__name__)
 
@@ -58,6 +60,59 @@ CREATE TABLE relations (
 );
 CREATE INDEX idx_relations_target_kind ON relations(target_id, kind);
 """
+
+
+# Deploy and config changes [opensrm-l6qh.2]. `service` holds the bare name
+# (normalize_service_ref), so a change posted under a ref form is found by
+# either form; `occurred_at` holds _utc_key's fixed-width UTC text, so text
+# comparison and ordering are instant comparison and ordering. `content` is
+# change_to_dict's record (service as posted), with core's received_at. Created by _migrate,
+# like relations, so a 1.6.0 database gains it in one write transaction.
+_CHANGES_DDL = """
+CREATE TABLE IF NOT EXISTS changes (
+    id TEXT PRIMARY KEY,
+    service TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    change_type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    content TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_changes_service_occurred ON changes(service, occurred_at);
+"""
+
+
+class ChangeConflict(Exception):
+    """A change was re-sent under an existing id with different content."""
+
+    def __init__(self, change_id: str):
+        super().__init__(f"change {change_id!r} exists with different content")
+        self.change_id = change_id
+
+
+def _utc_key(timestamp: str) -> str:
+    """An ISO 8601 timestamp with a timezone as fixed-width UTC text.
+
+    Every stored occurred_at and every query bound goes through this, so
+    SQLite's text comparison orders instants: ``2026-12-10T09:00:00.500000+00:00``
+    sorts before ``2026-12-10T09:00:01.000000+00:00``, which their
+    isoformat() spellings (``...:00.500000`` vs ``...:01``) only do by luck.
+
+    Raises:
+        ValueError: not ISO 8601, no timezone, or no UTC equivalent.
+    """
+    parsed = datetime.fromisoformat(timestamp)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"timestamp {timestamp!r} has no timezone")
+    try:
+        utc = parsed.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"timestamp {timestamp!r} is out of range in UTC") from exc
+    return utc.isoformat(timespec="microseconds")
+
+
+def _without_received_at(record: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in record.items() if k != "received_at"}
 
 
 class InvalidComponentState(ValueError):
@@ -261,6 +316,11 @@ class Store(VerdictStore):
                     if statement.strip():
                         conn.execute(statement)
                 self._backfill_relations(conn)
+            # 1.6.0 -> 1.7.0 (opensrm-l6qh.2): the changes table. New, so
+            # nothing to backfill; IF NOT EXISTS makes a re-open a no-op.
+            for statement in _CHANGES_DDL.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
 
     @staticmethod
     def _backfill_relations(conn: sqlite3.Connection) -> None:
@@ -843,6 +903,87 @@ class Store(VerdictStore):
 
         rows = conn.execute(sql, params).fetchall()
         return [json.loads(r["content"]) for r in rows]
+
+    # -- Deploy and config changes (opensrm-l6qh.2) --
+
+    def put_change(self, change: dict[str, Any]) -> str:
+        """Store a change validated by nthlayer-common's parse_change.
+
+        ``change`` is change_to_dict's record with core's ``received_at``.
+        Returns ``"created"``, or ``"duplicate"`` when the id is stored with
+        identical content (received_at aside, so a retry keeps the first
+        receipt time). The check and the insert share one BEGIN IMMEDIATE
+        transaction, so two identical posts store one row.
+
+        Raises:
+            ChangeConflict: the id is stored with different content.
+        """
+        cid = change["id"]
+        with self.write_transaction() as conn:
+            row = conn.execute("SELECT content FROM changes WHERE id = ?", (cid,)).fetchone()
+            if row is not None:
+                if _without_received_at(json.loads(row["content"])) == _without_received_at(change):
+                    return "duplicate"
+                raise ChangeConflict(cid)
+            conn.execute(
+                """INSERT INTO changes (id, service, environment, change_type,
+                   occurred_at, received_at, content)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    cid,
+                    normalize_service_ref(change["service"]),
+                    change["environment"],
+                    change["change_type"],
+                    _utc_key(change["occurred_at"]),
+                    change["received_at"],
+                    json.dumps(change),
+                ),
+            )
+        return "created"
+
+    def query_changes(
+        self,
+        *,
+        services: list[str],
+        occurred_after: str,
+        occurred_before: str,
+        environment: str | None,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Changes to any of ``services`` with occurred_at in the inclusive
+        range, newest first, ties by id ascending so paging by offset sees
+        each row once. Returns the page and whether more rows match past it.
+
+        Services are compared as bare names (normalize_service_ref on both
+        sides). Bounds may carry any offset; they are compared as instants.
+
+        Raises:
+            ValueError: a bound is not ISO 8601 with a timezone, or
+                ``services`` is empty.
+        """
+        if not services:
+            raise ValueError("services must not be empty")
+        after = _utc_key(occurred_after)
+        before = _utc_key(occurred_before)
+        names = sorted({normalize_service_ref(s) for s in services})
+        clauses = [
+            f"service IN ({', '.join('?' for _ in names)})",
+            "occurred_at >= ?",
+            "occurred_at <= ?",
+        ]
+        params: list[Any] = [*names, after, before]
+        if environment is not None:
+            clauses.append("environment = ?")
+            params.append(environment)
+        sql = (
+            f"SELECT content FROM changes WHERE {' AND '.join(clauses)} "
+            "ORDER BY occurred_at DESC, id ASC LIMIT ? OFFSET ?"
+        )
+        params += [limit + 1, offset]
+        rows = self._get_conn().execute(sql, params).fetchall()
+        truncated = len(rows) > limit
+        return [json.loads(r["content"]) for r in rows[:limit]], truncated
 
     # -- Case operations --
 

@@ -140,3 +140,17 @@ def test_assert_parity_failure_message_lists_both_diff_sides(
     assert "In routes but not spec: [('/route_only', 'POST')]" in msg
     assert "In spec but not routes: [('/spec_only', 'GET')]" in msg
     assert "src/nthlayer_core/_openapi/paths_*.py" in msg
+
+
+def test_openapi_lists_changes_paths() -> None:
+    """POST/GET /changes are documented with their wire contract (opensrm-l6qh.2)."""
+    item = OPENAPI["paths"]["/changes"]
+    assert set(item) == {"post", "get"}
+    assert set(item["post"]["responses"]) >= {"200", "201", "409", "422"}
+    params = {p["name"]: p for p in item["get"]["parameters"]}
+    for name in ("service", "occurred_after", "occurred_before"):
+        assert params[name]["required"] is True
+    assert params["limit"]["schema"]["maximum"] == 1000
+    page = item["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert page["required"] == ["changes", "truncated", "next_offset"]
+    assert "Change" in OPENAPI["components"]["schemas"]
