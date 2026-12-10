@@ -140,6 +140,13 @@ class TestQueryChanges:
         assert _ids(_query(store, services=["checkout"])[0]) == ["ref", "bare"]
         assert _ids(_query(store, services=["component:payments/checkout"])[0]) == ["ref", "bare"]
 
+    def test_empty_services_raises_value_error(self, store):
+        # Without the guard SQLite runs `service IN ()` and answers an
+        # empty page, which reads as "no changes" rather than a bad call.
+        store.put_change(_change())
+        with pytest.raises(ValueError):
+            _query(store, services=[])
+
     @pytest.mark.parametrize("bound", ["occurred_after", "occurred_before"])
     @pytest.mark.parametrize("value", ["2026-12-10T00:00:00", "yesterday", "", "0001-01-01T00:00:00+01:00"])
     def test_bad_bound_raises_value_error(self, store, bound, value):
