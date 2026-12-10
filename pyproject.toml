@@ -30,7 +30,9 @@ dependencies = [
     # VERDICT_ORDERS, the GET /verdicts order echo contract, from common.
     # 5.17.0 (opensrm-gz58): the installed sibling when store.py began
     # reading Relation and RELATION_KINDS_RETAINING_TARGET (rule 10).
-    "nthlayer-common>=5.17.0,<6.0.0",
+    # 5.18.0 (opensrm-l6qh.2): /changes validates through parse_change,
+    # ChangeEvent and change_to_dict, added in 5.18.0.
+    "nthlayer-common>=5.18.0,<6.0.0",
     "starlette>=0.40",
     "uvicorn>=0.30",
     "httpx>=0.27",
