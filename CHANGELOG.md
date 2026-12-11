@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.4.1](https://github.com/rsionnach/nthlayer-core/compare/v4.4.0...v4.4.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* retention keeps lineage to an assessment ancestor (opensrm-zg48) ([71ee8ed](https://github.com/rsionnach/nthlayer-core/commit/71ee8ed41eb419de933aa34fe9d1d963a9011ffd))
+
+
+### Documentation
+
+* advisory fold-in from the opensrm-brms gate ([cf61299](https://github.com/rsionnach/nthlayer-core/commit/cf61299ba1de9be0afe9fa22c5345ecbb600f342))
+* clarity fold-in from the opensrm-zg48 gate ([cad63b1](https://github.com/rsionnach/nthlayer-core/commit/cad63b128ee20e75c9d2454d50c66584943d9093))
+
 ## [4.4.0](https://github.com/rsionnach/nthlayer-core/compare/v4.3.0...v4.4.0) (2026-12-10)
 
 
