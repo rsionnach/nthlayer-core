@@ -266,7 +266,11 @@ Workers and bench access via the HTTP API — never directly.
   old verdicts survived [opensrm-lc9h]: `kept_past_window` (stored
   verdicts past the window that the closure kept), `depth` (the furthest
   pass that reached one of them; 0 when the window or a case keeps them
-  directly), `deleted` and the verdict `cutoff`. `rekor_anchors` never pruned;
+  directly), `deleted` and the verdict `cutoff`. A lineage row goes with
+  its descendant verdict; a row whose ancestor is no verdict (an assessment
+  id, e.g. the correlation_snapshot an incident chain descends from) stays
+  while its descendant is kept, even after the assessment's own window
+  [opensrm-zg48]. `rekor_anchors` never pruned;
   active change freezes always preserved.
 
 ### Public API (`Store`)

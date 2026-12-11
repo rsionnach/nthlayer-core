@@ -29,6 +29,25 @@ def _verdict(store, vid, days_ago=0, parent_ids=None):
     })
 
 
+def _snapshot(store, aid, days_ago=0):
+    """A correlation_snapshot assessment, the shape correlate posts
+    (nthlayer_workers/correlate/worker.py): its id is what respond's first
+    verdict names in parent_ids."""
+    store.put_assessment({
+        "id": aid, "service": "test", "kind": "correlation_snapshot",
+        "created_at": _ts(days_ago), "data": {"parent_ids": []},
+    })
+
+
+def _lineage_rows(store):
+    """Every lineage row, as (descendant, ancestor, hops), sorted."""
+    return sorted(
+        tuple(r) for r in store._get_conn().execute(
+            "SELECT descendant_id, ancestor_id, hop_distance FROM lineage"
+        ).fetchall()
+    )
+
+
 class TestVerdictRetention:
     def test_old_verdicts_deleted(self, store):
         _verdict(store, "v-old", days_ago=400)
@@ -57,6 +76,52 @@ class TestVerdictRetention:
         # Lineage rows should be gone too
         assert store.ancestors_of("v-b") == []
         assert store.descendants_of("v-a") == []
+        # descendants_of joins to verdicts, so it reads [] either way: the
+        # rows themselves must be gone.
+        assert _lineage_rows(store) == []
+
+    def test_lineage_of_a_pruned_verdict_naming_an_assessment_cleaned_up(self, store):
+        """A pruned verdict's rows go, an assessment ancestor's included."""
+        _snapshot(store, "csn-old", days_ago=10)
+        _verdict(store, "v-old", days_ago=400, parent_ids=["csn-old"])
+        deleted = store.run_retention()
+        assert deleted["verdicts"] == 1
+        assert _lineage_rows(store) == []
+
+    def test_lineage_to_an_assessment_ancestor_survives(self, store):
+        """A kept verdict's lineage to an assessment id is not an orphan
+        [opensrm-zg48]. nthlayer-workers' fetch_incident_chain reads an
+        incident's chain as descendants_of(its correlation_snapshot id),
+        respond's first verdict naming that id in parent_ids; retention
+        used to delete every lineage row whose ancestor was not a verdict,
+        so after one run every chain read empty."""
+        _snapshot(store, "csn-1", days_ago=1)
+        _verdict(store, "v-breach", days_ago=1)
+        _verdict(store, "v-triage", days_ago=1, parent_ids=["csn-1", "v-breach"])
+        _verdict(store, "v-investigation", days_ago=1, parent_ids=["v-triage"])
+        before = _lineage_rows(store)
+
+        deleted = store.run_retention()
+
+        assert deleted["verdicts"] == 0
+        assert _lineage_rows(store) == before
+        assert sorted(d["id"] for d in store.descendants_of("csn-1")) == [
+            "v-investigation", "v-triage",
+        ]
+
+    def test_lineage_to_a_pruned_assessment_stays(self, store):
+        """An assessment past its own window goes; the lineage naming it
+        stays while the verdict holding it is kept, as a relation row naming
+        a gone assessment does (an assessment is not part of the verdict
+        closure, and the verdict still names it)."""
+        _snapshot(store, "csn-old", days_ago=100)
+        _verdict(store, "v-triage", days_ago=10, parent_ids=["csn-old"])
+
+        deleted = store.run_retention()
+
+        assert deleted["assessments"] == 1
+        assert deleted["verdicts"] == 0
+        assert _lineage_rows(store) == [("v-triage", "csn-old", 1)]
 
     def test_custom_retention_window(self, store):
         _verdict(store, "v-30d", days_ago=30)

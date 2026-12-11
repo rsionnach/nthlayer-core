@@ -1328,7 +1328,7 @@ class Store(VerdictStore):
 
     # Default retention windows (days).
     # Excluded tables:
-    #   lineage          — cleaned as side-effect of verdict deletion
+    #   lineage          — rows go with the verdict holding them (descendant)
     #   relations        — rows go with the verdict holding them
     #   component_state  — config data, not time-series
     #   schema_meta      — internal bookkeeping
@@ -1454,12 +1454,16 @@ class Store(VerdictStore):
             conn.execute("DROP TABLE temp.retention_kept")
             # `cutoff` is reassigned per table below; the log needs this one.
             verdict_cutoff = cutoff
-            # Clean up orphaned lineage rows for deleted verdicts
+            # A lineage row goes with the verdict that holds it, its
+            # descendant. That is every row a pruned verdict is in: lineage
+            # is the transitive closure, and the kept set is closed under it,
+            # so a pruned ancestor's descendants are all pruned too. Rows
+            # whose ancestor is no verdict stay: it may be an assessment (a
+            # correlation_snapshot respond's first verdict names, whose
+            # descendants are an incident's chain), and the holder still
+            # names it [opensrm-zg48].
             conn.execute(
                 "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.descendant_id)"
-            )
-            conn.execute(
-                "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.ancestor_id)"
             )
             # A relation row goes with the verdict that holds it. Rows whose
             # target is gone stay: the target may be an assessment (its own
