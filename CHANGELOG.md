@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.4.2](https://github.com/rsionnach/nthlayer-core/compare/v4.4.1...v4.4.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* validate /changes bounds once; log change_conflict (opensrm-8t9x) ([28e1145](https://github.com/rsionnach/nthlayer-core/commit/28e114513f2ee53e67ca86fea28f92b695bf26bb))
+
+
+### Documentation
+
+* clarity fold-in from the opensrm-8t9x gate ([da5a23f](https://github.com/rsionnach/nthlayer-core/commit/da5a23f8a549cd3035b03c9635f06ed8e443b693))
+
 ## [4.4.1](https://github.com/rsionnach/nthlayer-core/compare/v4.4.0...v4.4.1) (2026-12-11)
 
 
