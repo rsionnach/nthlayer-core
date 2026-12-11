@@ -27,6 +27,8 @@ uv run ruff check src/ tests/          # lint
 uv run python scripts/regen_openapi.py # regen docs/api/openapi.json
 nthlayer-core serve --host 0.0.0.0 --port 8000   # start the HTTP server
 nthlayer-core -V                               # print version
+docker build -t nthlayer-core .                # container image (Dockerfile)
+scripts/docker_smoke.sh                        # build + run the image, check /health and the store
 ```
 
 **OpenAPI spec discipline (opensrm-tu04.1).** Any edit to a

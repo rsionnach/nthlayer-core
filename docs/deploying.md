@@ -335,6 +335,34 @@ A few classes of failure are deliberately not covered here:
   v1.5; the deployment is expected to terminate auth at a reverse
   proxy. See How-to: hardening for production below.
 
+## How-to: run in a container
+
+The repo's `Dockerfile` builds an image that runs `nthlayer-core serve
+--host 0.0.0.0 --port 8000` [opensrm-415r]. Build it from the repo root:
+
+```bash
+docker build -t nthlayer-core .
+docker run -d --name nthlayer-core -p 8000:8000 -v nthlayer-data:/data nthlayer-core
+curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
+```
+
+- **Store.** The image sets `NTHLAYER_STORE_PATH=/data/nthlayer.db`.
+  Mount a persistent volume at `/data`, or the store goes when the
+  container does. Run one container per volume: SQLite has one writer.
+- **User.** The server runs as the non-root uid/gid 10001. A named
+  volume takes `/data`'s ownership from the image; a bind mount or a
+  Kubernetes volume must be writable by uid 10001 (in Kubernetes, set
+  `securityContext.fsGroup: 10001`).
+- **Dependencies.** The image installs nthlayer-common from PyPI, within
+  the range `pyproject.toml` declares, not from a sibling checkout.
+- **Configuration.** No secrets are baked in. Pass `NTHLAYER_MANIFESTS_DIR`
+  and the other variables in [Environment variables](#environment-variables)
+  with `-e`, and override the port with arguments after the image name
+  (`... nthlayer-core --host 0.0.0.0 --port 9000`).
+
+`scripts/docker_smoke.sh` builds the image and checks it end to end:
+`/health`, the uid, and a verdict surviving a restart on the same volume.
+
 ## How-to: hardening for production
 
 Core in v1.5 ships zero authentication, single-process SQLite, and no
