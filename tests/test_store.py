@@ -234,6 +234,69 @@ class TestLineage:
         two_hops = store.ancestors_of("C", max_hops=2)
         assert {a["id"] for a in two_hops} == {"A", "B", "Z"}
 
+    def test_descendants_of_an_assessment_id_returns_the_chain_that_names_it(self, store):
+        """descendants_of answers for an ASSESSMENT id: the lineage table has
+        no foreign key, so a verdict naming an assessment in ``parent_ids``
+        is that assessment's descendant, and so is everything chained to it.
+
+        nthlayer-workers leans on this in
+        ``nthlayer_workers.learn.worker.fetch_incident_chain``: an incident's
+        chain is every descendant of its correlation_snapshot assessment id.
+        Shapes follow the producers: correlate posts the snapshot (kind
+        correlation_snapshot, its breach verdict ids in ``data.parent_ids``);
+        respond's first verdict names ``[snapshot id, *breach ids]`` in
+        ``parent_ids`` and each later one names the verdict before it
+        (respond/agents/base.py ``_emit_verdict``); core's /outcome handler
+        writes the ``out-<id>`` child [opensrm-brms].
+
+        When opensrm-7t3q's typed relations replace this ``parent_ids``
+        path, this test, that function, its workers test
+        (tests/learn/test_incident_chain.py) and the front-door three-tier
+        assertion change together.
+        """
+        from nthlayer_common.verdicts import create as verdict_create
+
+        from nthlayer_core.server import _outcome_child
+
+        def verdict(verdict_type, parent_ids, subject_type=None):
+            # measure's breach is subject type "evaluation"
+            # (measure/verdict_shape.py); a respond verdict's is its role.
+            v = verdict_create(
+                subject={"type": subject_type or verdict_type, "ref": "inc-1",
+                         "summary": verdict_type, "service": "checkout"},
+                judgment={"action": "flag", "confidence": 0.8, "reasoning": "r"},
+                producer={"system": "nthlayer-respond"},
+            )
+            v.verdict_type = verdict_type
+            v.service = "checkout"
+            v.parent_ids = list(parent_ids)
+            store.put(v)
+            return v.id
+
+        breach = verdict("quality_breach", [], subject_type="evaluation")
+        snapshot = "csn-checkout-prod-0a1b2c3d"
+        store.put_assessment({
+            "id": snapshot,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "kind": "correlation_snapshot",
+            "service": "checkout",
+            "data": {"parent_ids": [breach]},
+        })
+        triage = verdict("triage", [snapshot, breach])
+        investigation = verdict("investigation", [triage])
+        remediation = verdict("remediation", [investigation])
+        outcome = _outcome_child(remediation, store.get_verdict(remediation),
+                                 {"outcome_status": "confirmed"})
+        store.put_verdict(outcome)
+        unrelated = verdict("triage", [breach])
+
+        got = store.descendants_of(snapshot)
+
+        assert sorted(d["id"] for d in got) == sorted(
+            [triage, investigation, remediation, outcome["id"]]
+        )
+        assert unrelated not in {d["id"] for d in got}
+
 
 class TestCases:
     def _make_case(self, **overrides):
