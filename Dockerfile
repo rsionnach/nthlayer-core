@@ -4,9 +4,9 @@
 # Build from this repo's root:   docker build -t nthlayer-core .
 #
 # The builder stage turns this checkout into a wheel and nothing else. The
-# runtime stage pip-installs that wheel, so nthlayer-common comes from PyPI
-# within the range pyproject.toml declares: the ../nthlayer-common path source
-# that uv.lock records for local development is outside the build context.
+# runtime stage pip-installs that wheel, so nthlayer-common comes from PyPI:
+# the ../nthlayer-common path in pyproject.toml's [tool.uv.sources] is
+# uv-only, and the wheel's metadata carries just the declared range.
 FROM python:3.11-slim AS builder
 
 ENV UV_NO_CACHE=1

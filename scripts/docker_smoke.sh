@@ -8,6 +8,7 @@
 #   3. the store opens at NTHLAYER_STORE_PATH on the /data volume, and a
 #      verdict written through the API survives a container restart.
 # Cleans up its container, volume and image tag on exit. Needs docker and curl.
+# Publishes on 127.0.0.1:18000; set SMOKE_PORT to use another port.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

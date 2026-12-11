@@ -349,12 +349,12 @@ curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
 - **Store.** The image sets `NTHLAYER_STORE_PATH=/data/nthlayer.db`.
   Mount a persistent volume at `/data`, or the store goes when the
   container does. Run one container per volume: SQLite has one writer.
-  `GET /health` does not open the store, so it stays 200 when the store
-  path cannot be written (a volume uid 10001 cannot write, or a
-  `NTHLAYER_STORE_PATH` whose directory does not exist; SQLite creates
-  the file, not its directory). The first store request then answers
-  500. Check a new deployment with a write, as `scripts/docker_smoke.sh`
-  does.
+- **Health vs store.** `GET /health` does not open the store, so it
+  stays 200 when the store path cannot be written (a volume uid 10001
+  cannot write, or a `NTHLAYER_STORE_PATH` whose directory does not
+  exist; SQLite creates the file, not its directory). The first store
+  request then answers 500. Check a new deployment with a write, as
+  `scripts/docker_smoke.sh` does.
 - **User.** The server runs as the non-root uid/gid 10001. A named
   volume takes `/data`'s ownership from the image; a bind mount or a
   Kubernetes volume must be writable by uid 10001 (in Kubernetes, set
@@ -363,11 +363,13 @@ curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
   the range `pyproject.toml` declares, not from a sibling checkout.
 - **Configuration.** No secrets are baked in. Pass `NTHLAYER_MANIFESTS_DIR`
   and the other variables in [Environment variables](#environment-variables)
-  with `-e`, and override the port with arguments after the image name
-  (`... nthlayer-core --host 0.0.0.0 --port 9000`).
+  with `-e`. To serve on another port, pass the flags after the image name
+  and publish that port: `docker run -p 9000:9000 -v nthlayer-data:/data
+  nthlayer-core --host 0.0.0.0 --port 9000`.
 
 `scripts/docker_smoke.sh` builds the image and checks it end to end:
 `/health`, the uid, and a verdict surviving a restart on the same volume.
+It publishes on `127.0.0.1:18000`; set `SMOKE_PORT` to use another.
 
 ## How-to: hardening for production
 

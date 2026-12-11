@@ -101,7 +101,7 @@ def test_entrypoint_is_the_declared_console_script_and_a_real_subcommand():
 
 def test_cmd_flags_belong_to_the_subcommand_and_the_port_is_exposed():
     _, subcommand = _exec_form("ENTRYPOINT")
-    cmd = _exec_form("CMD")
+    cmd = _exec_form("CMD")  # `--flag value` pairs, nothing else
     flags = cmd[0::2]
     known = {opt for action in _subparser(subcommand)._actions for opt in action.option_strings}
     assert flags, "CMD passes no flags"
