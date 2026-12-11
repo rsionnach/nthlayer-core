@@ -109,6 +109,27 @@ class TestVerdictRetention:
             "v-investigation", "v-triage",
         ]
 
+    def test_lineage_to_a_never_written_id_stays_and_rerun_changes_nothing(self, store):
+        """A parent id no row holds keeps its lineage row while the verdict
+        naming it is kept; it keeps nothing old alive, and a second run
+        deletes nothing more."""
+        _verdict(store, "v-old", days_ago=400)
+        _verdict(store, "v-triage", days_ago=10, parent_ids=["never-written"])
+        _verdict(store, "v-next", days_ago=10, parent_ids=["v-triage"])
+        expected = [
+            ("v-next", "never-written", 2),
+            ("v-next", "v-triage", 1),
+            ("v-triage", "never-written", 1),
+        ]
+
+        first = store.run_retention()
+        assert first["verdicts"] == 1
+        assert _lineage_rows(store) == expected
+
+        second = store.run_retention()
+        assert second["verdicts"] == 0
+        assert _lineage_rows(store) == expected
+
     def test_lineage_to_a_pruned_assessment_stays(self, store):
         """An assessment past its own window goes; the lineage naming it
         stays while the verdict holding it is kept, as a relation row naming
