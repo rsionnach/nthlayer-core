@@ -28,7 +28,7 @@ from nthlayer_common.changes import ChangeValidationError, change_to_dict, parse
 from nthlayer_common.overrides import OverrideEvent, OverridePrivacyConfig
 # Private in common, imported deliberately: /override must build the
 # Override exactly as common's in-place path did (opensrm-9pz6).
-from nthlayer_common.overrides.ingestion import _build_override
+from nthlayer_common.overrides import build_override
 from nthlayer_common.verdicts.models import (
     Judgment,
     Outcome,
@@ -612,7 +612,7 @@ async def post_verdict_override(request: Request) -> JSONResponse:
             status_code=400,
         )
 
-    override = _build_override(event, OVERRIDE_PRIVACY)
+    override = build_override(event, OVERRIDE_PRIVACY)
     try:
         result = store.record_override(
             verdict_id,

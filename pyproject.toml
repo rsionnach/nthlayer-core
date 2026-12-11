@@ -32,7 +32,9 @@ dependencies = [
     # reading Relation and RELATION_KINDS_RETAINING_TARGET (rule 10).
     # 5.18.0 (opensrm-l6qh.2): /changes validates through parse_change,
     # ChangeEvent and change_to_dict, added in 5.18.0.
-    "nthlayer-common>=5.18.0,<6.0.0",
+    # 5.19.0 (opensrm-dnwp): server.py and store.py import build_override and
+    # OPEN_FOR_OVERRIDE by their public names, made public in 5.19.0.
+    "nthlayer-common>=5.19.0,<6.0.0",
     "starlette>=0.40",
     "uvicorn>=0.30",
     "httpx>=0.27",

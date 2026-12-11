@@ -8,7 +8,7 @@ from the implementation:
   shape carrying both ``{kind: reverses, id, target_kind: verdict}`` and
   ``{kind: outcome_of, id, target_kind: verdict}``, outcome
   ``Outcome(status="overridden", resolution=<the original's>,
-  override=<as common's _build_override with pre_redacted=True,
+  override=<as common's build_override with pre_redacted=True,
   exclude_reason=False>, closed_at=event.timestamp)``; built like the /outcome
   child (producer nthlayer-core, subject {custom, ref <id>, "Override of
   verdict <id>", service}, judgment custom / 0.0 / event.reason), with the
@@ -24,7 +24,7 @@ from the implementation:
   stored decision_id when it has one, else the verdict id; else 400.
 - common's models: ``OverrideEvent`` (wire fields), ``Override`` (fields,
   dataclass equality incl. ``at``), ``Outcome``, ``Verdict``, ``Relation``,
-  ``to_dict``; ``_build_override``'s field mapping (by <- reviewer, at <-
+  ``to_dict``; ``build_override``'s field mapping (by <- reviewer, at <-
   timestamp, action <- corrected_action, reasoning <- reason,
   original_action, confidence_at_decision, source_system).
 - A1 §4.6 C2 (reversed once) and C3 (latest Timestamp in effect).
@@ -44,8 +44,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from nthlayer_common.overrides import OverrideEvent, OverridePrivacyConfig
-from nthlayer_common.overrides.ingestion import _build_override
+from nthlayer_common.overrides import (
+    OverrideEvent,
+    OverridePrivacyConfig,
+    build_override,
+)
 from nthlayer_common.verdicts.models import (
     Judgment,
     Outcome,
@@ -148,7 +151,7 @@ def _body(decision_id: str = "d1", **changes) -> dict:
 
 
 def _override_for(body: dict) -> Override:
-    """common's _build_override mapping with pre_redacted=True and
+    """common's build_override mapping with pre_redacted=True and
     exclude_reason=False, spelled out field by field: nothing hashed."""
     return Override(
         by=body["reviewer"],
@@ -223,7 +226,7 @@ def test_spelled_out_override_matches_commons_build_override():
     body = _body()
     event = OverrideEvent(**{**body, "timestamp": datetime.fromisoformat(body["timestamp"])})
     privacy = OverridePrivacyConfig(pre_redacted=True, exclude_reason=False)
-    assert _build_override(event, privacy) == _override_for(body)
+    assert build_override(event, privacy) == _override_for(body)
 
 
 # -- The child (ruling 1) --
@@ -350,7 +353,7 @@ class TestReplay:
         assert _stored(store, "override-d1") == child
 
     async def test_service_is_not_part_of_the_override(self, store, client):
-        """``service`` is an OverrideEvent field _build_override does not
+        """``service`` is an OverrideEvent field build_override does not
         carry, so a replay differing only in it is identical."""
         store.put_verdict(_decision())
         await client.post("/verdicts/d1/override", json=_body())

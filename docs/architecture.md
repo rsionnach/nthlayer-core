@@ -44,7 +44,7 @@ nthlayer-core/
                   # POST /verdicts/{verdict_id}/override records ONE
                   # child override-<id> (reverses + outcome_of,
                   # outcome overridden) via Store.record_override;
-                  # Override built by common's _build_override with
+                  # Override built by common's build_override with
                   # pre_redacted=True (privacy applied once at the
                   # sidecar boundary); returns 200 {id,
                   # status:"overridden"} / 404 verdict_not_found / 409
@@ -96,13 +96,13 @@ has the same shape and legacy mirror, with: `id = override-{original_id}`;
 reversal's own time, which C3 ranks on); subject summary `Override of
 verdict {id}`; judgment `reasoning` = the event's `reason`; `outcome =
 {status: overridden, resolution: <resolution of the outcome in effect>,
-override: <common's _build_override, pre_redacted=True,
+override: <common's build_override, pre_redacted=True,
 exclude_reason=False>}`; `relations = [{reverses, id}, {outcome_of,
 id}]`; `type = outcome_resolution` (common's `VALID_VERDICT_TYPES` has no
 reversal type). `Store.record_override` checks and writes in one
 `BEGIN IMMEDIATE` transaction, on the derived read: already reversed →
 identical `Override` (common's equality) 200 / else 409; outcome in effect
-not in common's `_OPEN_FOR_OVERRIDE` → 422; else the child is inserted
+not in common's `OPEN_FOR_OVERRIDE` → 422; else the child is inserted
 (a duplicate id → 409). So of two concurrent different overrides one
 lands and the other gets 409.
 
