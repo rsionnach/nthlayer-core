@@ -25,10 +25,13 @@ import uvicorn
 
 from nthlayer_common.api_client import VERDICT_ORDER_HEADER, VERDICT_ORDERS
 from nthlayer_common.changes import ChangeValidationError, change_to_dict, parse_change
-from nthlayer_common.overrides import OverrideEvent, OverridePrivacyConfig
-# Private in common, imported deliberately: /override must build the
-# Override exactly as common's in-place path did (opensrm-9pz6).
-from nthlayer_common.overrides import build_override
+# build_override: /override must build the Override exactly as common's
+# in-place path did (opensrm-9pz6); public since common 5.19.0 (opensrm-dnwp).
+from nthlayer_common.overrides import (
+    OverrideEvent,
+    OverridePrivacyConfig,
+    build_override,
+)
 from nthlayer_common.verdicts.models import (
     Judgment,
     Outcome,

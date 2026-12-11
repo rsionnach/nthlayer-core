@@ -22,8 +22,8 @@ from typing import Any
 import structlog
 from nthlayer_common.changes import normalize_service_ref
 
-# Private in common, imported deliberately: which outcomes an override may
-# replace stays common's rule, as it was for the in-place path (opensrm-9pz6).
+# Which outcomes an override may replace stays common's rule, as it was for
+# the in-place path (opensrm-9pz6); public since common 5.19.0 (opensrm-dnwp).
 from nthlayer_common.overrides import OPEN_FOR_OVERRIDE
 from nthlayer_common.verdicts.models import (
     RELATION_KINDS_RETAINING_TARGET,
