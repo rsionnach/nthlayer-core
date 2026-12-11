@@ -22,9 +22,9 @@ from typing import Any
 import structlog
 from nthlayer_common.changes import normalize_service_ref
 
-# Private in common, imported deliberately: which outcomes an override may
-# replace stays common's rule, as it was for the in-place path (opensrm-9pz6).
-from nthlayer_common.overrides.ingestion import _OPEN_FOR_OVERRIDE
+# Which outcomes an override may replace stays common's rule, as it was for
+# the in-place path (opensrm-9pz6); public since common 5.19.0 (opensrm-dnwp).
+from nthlayer_common.overrides import OPEN_FOR_OVERRIDE
 from nthlayer_common.verdicts.models import (
     RELATION_KINDS_RETAINING_TARGET,
     AccuracyReport,
@@ -810,7 +810,7 @@ class Store(VerdictStore):
           Nothing is written either way.
         - OVERRIDE_NOT_OPEN: the outcome in effect (the derived read; a
           verdict with no ``outcome`` reads pending, as common's from_dict
-          does) is not in common's ``_OPEN_FOR_OVERRIDE``.
+          does) is not in common's ``OPEN_FOR_OVERRIDE``.
         - Otherwise ``build_child`` is called with the derived read of the
           verdict and its result is inserted: OVERRIDE_RECORDED. A child id
           that already exists is OVERRIDE_CONFLICT, nothing written.
@@ -823,7 +823,7 @@ class Store(VerdictStore):
             if recorded is not None:
                 return OVERRIDE_REPLAYED if override in recorded else OVERRIDE_CONFLICT
             current = self._with_derived([stored])[0]
-            if _outcome_status(current) not in _OPEN_FOR_OVERRIDE:
+            if _outcome_status(current) not in OPEN_FOR_OVERRIDE:
                 return OVERRIDE_NOT_OPEN
             child = build_child(current)
             relations = parse_relations(child.get("relations"))
