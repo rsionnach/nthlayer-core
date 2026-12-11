@@ -110,11 +110,11 @@ class TestPostChange:
             await client.post("/changes", json=_change(summary="something else"))
         assert logs == [{"event": "change_conflict", "log_level": "info", "change_id": "chg-1"}]
 
-    async def test_new_change_and_retry_log_no_conflict(self, client):
+    async def test_new_change_and_retry_log_nothing(self, client):
         with structlog.testing.capture_logs() as logs:
             await client.post("/changes", json=_change())
             await client.post("/changes", json=_change())
-        assert [entry["event"] for entry in logs] == []
+        assert logs == []
 
     @pytest.mark.parametrize(
         ("body", "field"),

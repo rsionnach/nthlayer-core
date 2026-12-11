@@ -767,7 +767,7 @@ async def post_change(request: Request) -> JSONResponse:
         outcome = _get_store().put_change(change)
     except ChangeConflict as e:
         # A sender reusing an id for a different change; the operator needs
-        # the id to find it [opensrm-8t9x].
+        # the id to find the sender [opensrm-8t9x].
         logger.info("change_conflict", change_id=e.change_id)
         return JSONResponse(
             {"error": "change_conflict", "detail": {"id": e.change_id}},
@@ -813,6 +813,8 @@ async def get_changes(request: Request) -> JSONResponse:
         if not value:
             return _change_query_invalid(name, "required")
         try:
+            # The store's own normaliser, so the two cannot disagree on a
+            # bound; query_changes normalises again, which leaves a key as is.
             bounds[name] = utc_key(value)
         except ValueError as e:
             return _change_query_invalid(name, str(e))
