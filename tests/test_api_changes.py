@@ -13,6 +13,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import structlog
 from httpx import ASGITransport, AsyncClient
 from nthlayer_common.changes import change_to_dict, parse_change
 from nthlayer_common.cloudevents import wrap_change
@@ -101,6 +102,20 @@ class TestPostChange:
         assert resp.status_code == 409
         assert resp.json() == {"error": "change_conflict", "detail": {"id": "chg-1"}}
 
+    async def test_conflict_logs_the_reused_id(self, client):
+        """A 409 is a sender reusing an id for a different change: logged at
+        info with the id, so an operator can find the sender [opensrm-8t9x]."""
+        await client.post("/changes", json=_change())
+        with structlog.testing.capture_logs() as logs:
+            await client.post("/changes", json=_change(summary="something else"))
+        assert logs == [{"event": "change_conflict", "log_level": "info", "change_id": "chg-1"}]
+
+    async def test_new_change_and_retry_log_nothing(self, client):
+        with structlog.testing.capture_logs() as logs:
+            await client.post("/changes", json=_change())
+            await client.post("/changes", json=_change())
+        assert logs == []
+
     @pytest.mark.parametrize(
         ("body", "field"),
         [
@@ -173,12 +188,25 @@ class TestGetChanges:
         assert resp.json()["detail"]["param"] == missing
 
     @pytest.mark.parametrize("bound", ["occurred_after", "occurred_before"])
-    @pytest.mark.parametrize("value", ["2026-12-10T00:00:00", "yesterday", "0001-01-01T00:00:00+01:00"])
-    async def test_get_rejects_bad_bounds(self, client, bound, value):
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [
+            ("2026-12-10T00:00:00", "timezone required"),
+            ("yesterday", "not an ISO 8601 timestamp"),
+            # 00:00 at +01:00 on 0001-01-01 is the day before UTC's year 1.
+            ("0001-01-01T00:00:00+01:00", "out of range in UTC"),
+        ],
+    )
+    async def test_get_rejects_bad_bounds(self, client, bound, value, message):
+        """Bounds are validated by store.utc_key, the function the query
+        normalises them with, so the handler cannot accept a bound the store
+        then refuses as a 500 [opensrm-8t9x]."""
         resp = await _get(client, **{bound: value})
         assert resp.status_code == 422
-        assert resp.json()["error"] == "change_query_invalid"
-        assert resp.json()["detail"]["param"] == bound
+        assert resp.json() == {
+            "error": "change_query_invalid",
+            "detail": {"param": bound, "message": message},
+        }
 
     async def test_get_repeated_service_and_environment(self, client):
         await client.post("/changes", json=_change("a"))
