@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.4.3](https://github.com/rsionnach/nthlayer-core/compare/v4.4.2...v4.4.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* import common's public override names (opensrm-dnwp) ([9201337](https://github.com/rsionnach/nthlayer-core/commit/9201337a2d290dc08309a9a7aedbbcf25ef1c35e))
+
+
+### Documentation
+
+* clarity fold-in from the opensrm-dnwp core gate ([027bed8](https://github.com/rsionnach/nthlayer-core/commit/027bed89963f941fa6a38971a793afbd370851a0))
+
 ## [4.4.2](https://github.com/rsionnach/nthlayer-core/compare/v4.4.1...v4.4.2) (2026-12-11)
 
 
