@@ -49,6 +49,7 @@ from nthlayer_core.store import (
     InvalidComponentState,
     Store,
     parse_relations,
+    utc_key,
 )
 
 logger = structlog.get_logger()
@@ -765,6 +766,9 @@ async def post_change(request: Request) -> JSONResponse:
     try:
         outcome = _get_store().put_change(change)
     except ChangeConflict as e:
+        # A sender reusing an id for a different change; the operator needs
+        # the id to find it [opensrm-8t9x].
+        logger.info("change_conflict", change_id=e.change_id)
         return JSONResponse(
             {"error": "change_conflict", "detail": {"id": e.change_id}},
             status_code=409,
@@ -809,17 +813,9 @@ async def get_changes(request: Request) -> JSONResponse:
         if not value:
             return _change_query_invalid(name, "required")
         try:
-            bound = datetime.fromisoformat(value)
-        except ValueError:
-            return _change_query_invalid(name, "not an ISO 8601 timestamp")
-        if bound.tzinfo is None or bound.utcoffset() is None:
-            return _change_query_invalid(name, "timezone required")
-        try:
-            bound.astimezone(timezone.utc)
-        except OverflowError:
-            # e.g. 0001-01-01T00:00:00+01:00, which has no UTC equivalent
-            return _change_query_invalid(name, "out of range in UTC")
-        bounds[name] = value
+            bounds[name] = utc_key(value)
+        except ValueError as e:
+            return _change_query_invalid(name, str(e))
     limit, err = _parse_int_param(params, "limit", 100, max_value=LIMIT_CAP)
     if err:
         return err

@@ -64,7 +64,7 @@ CREATE INDEX idx_relations_target_kind ON relations(target_id, kind);
 
 # Deploy and config changes [opensrm-l6qh.2]. `service` holds the bare name
 # (normalize_service_ref), so a change posted under a ref form is found by
-# either form; `occurred_at` holds _utc_key's fixed-width UTC text, so text
+# either form; `occurred_at` holds utc_key's fixed-width UTC text, so text
 # comparison and ordering are instant comparison and ordering. `content` is
 # change_to_dict's record (service as posted), with core's received_at. Created by _migrate,
 # like relations, so a 1.6.0 database gains it in one write transaction.
@@ -90,24 +90,31 @@ class ChangeConflict(Exception):
         self.change_id = change_id
 
 
-def _utc_key(timestamp: str) -> str:
+def utc_key(timestamp: str) -> str:
     """An ISO 8601 timestamp with a timezone as fixed-width UTC text.
 
     Every stored occurred_at and every query bound goes through this, so
     SQLite's text comparison orders instants: ``2026-12-10T09:00:00.500000+00:00``
     sorts before ``2026-12-10T09:00:01.000000+00:00``, which their
     isoformat() spellings (``...:00.500000`` vs ``...:01``) only do by luck.
+    GET /changes validates its bounds with it too, so the handler and the
+    query cannot disagree on what a bound is [opensrm-8t9x].
 
     Raises:
-        ValueError: not ISO 8601, no timezone, or no UTC equivalent.
+        ValueError: its message is the reason, fit for a client: ``not an
+            ISO 8601 timestamp``, ``timezone required`` or ``out of range
+            in UTC``.
     """
-    parsed = datetime.fromisoformat(timestamp)
+    try:
+        parsed = datetime.fromisoformat(timestamp)
+    except ValueError as exc:
+        raise ValueError("not an ISO 8601 timestamp") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError(f"timestamp {timestamp!r} has no timezone")
+        raise ValueError("timezone required")
     try:
         utc = parsed.astimezone(timezone.utc)
     except OverflowError as exc:
-        raise ValueError(f"timestamp {timestamp!r} is out of range in UTC") from exc
+        raise ValueError("out of range in UTC") from exc
     return utc.isoformat(timespec="microseconds")
 
 
@@ -934,7 +941,7 @@ class Store(VerdictStore):
                     normalize_service_ref(change["service"]),
                     change["environment"],
                     change["change_type"],
-                    _utc_key(change["occurred_at"]),
+                    utc_key(change["occurred_at"]),
                     change["received_at"],
                     json.dumps(change),
                 ),
@@ -964,8 +971,8 @@ class Store(VerdictStore):
         """
         if not services:
             raise ValueError("services must not be empty")
-        after = _utc_key(occurred_after)
-        before = _utc_key(occurred_before)
+        after = utc_key(occurred_after)
+        before = utc_key(occurred_before)
         names = sorted({normalize_service_ref(s) for s in services})
         clauses = [
             f"service IN ({', '.join('?' for _ in names)})",
