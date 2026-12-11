@@ -246,26 +246,32 @@ class TestLineage:
         correlation_snapshot, its breach verdict ids in ``data.parent_ids``);
         respond's first verdict names ``[snapshot id, *breach ids]`` in
         ``parent_ids`` and each later one names the verdict before it
-        (respond/agents/base.py ``_emit_verdict``); core's /outcome handler
+        (nthlayer_workers/respond/agents/base.py ``_emit_verdict``); core's
+        /outcome handler
         writes the ``out-<id>`` child [opensrm-brms].
 
         When opensrm-7t3q's typed relations replace this ``parent_ids``
-        path, this test, that function, its workers test
-        (tests/learn/test_incident_chain.py) and the front-door three-tier
+        path, this test, that function, its workers test (nthlayer-workers
+        tests/learn/test_incident_chain.py) and the front-door three-tier
         assertion change together.
         """
         from nthlayer_common.verdicts import create as verdict_create
 
         from nthlayer_core.server import _outcome_child
 
-        def verdict(verdict_type, parent_ids, subject_type=None):
-            # measure's breach is subject type "evaluation"
-            # (measure/verdict_shape.py); a respond verdict's is its role.
+        # Built with common's create(), as measure and respond build theirs,
+        # not with _make_verdict's bare dicts, so each verdict has the shape
+        # its producer posts.
+        def verdict(verdict_type, parent_ids, subject_type=None,
+                    producer="nthlayer-respond"):
+            # measure's breach is subject type "evaluation", producer
+            # nthlayer-measure (nthlayer_workers/measure/verdict_shape.py);
+            # a respond verdict's subject type is its role.
             v = verdict_create(
                 subject={"type": subject_type or verdict_type, "ref": "inc-1",
                          "summary": verdict_type, "service": "checkout"},
                 judgment={"action": "flag", "confidence": 0.8, "reasoning": "r"},
-                producer={"system": "nthlayer-respond"},
+                producer={"system": producer},
             )
             v.verdict_type = verdict_type
             v.service = "checkout"
@@ -273,7 +279,8 @@ class TestLineage:
             store.put(v)
             return v.id
 
-        breach = verdict("quality_breach", [], subject_type="evaluation")
+        breach = verdict("quality_breach", [], subject_type="evaluation",
+                         producer="nthlayer-measure")
         snapshot = "csn-checkout-prod-0a1b2c3d"
         store.put_assessment({
             "id": snapshot,
