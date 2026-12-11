@@ -1458,10 +1458,10 @@ class Store(VerdictStore):
             # descendant. That is every row a pruned verdict is in: lineage
             # is the transitive closure, and the kept set is closed under it,
             # so a pruned ancestor's descendants are all pruned too. Rows
-            # whose ancestor is no verdict stay: it may be an assessment (a
-            # correlation_snapshot respond's first verdict names, whose
-            # descendants are an incident's chain), and the holder still
-            # names it [opensrm-zg48].
+            # whose ancestor is no verdict stay: it may be an assessment (e.g.
+            # the correlation_snapshot that respond's first verdict names in
+            # parent_ids; its descendants are the incident's chain), and the
+            # holder still names it [opensrm-zg48].
             conn.execute(
                 "DELETE FROM lineage WHERE NOT EXISTS (SELECT 1 FROM verdicts WHERE verdicts.id = lineage.descendant_id)"
             )
