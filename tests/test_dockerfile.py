@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import shlex
 import tomllib
 
 from nthlayer_core.cli import build_parser
@@ -51,7 +52,10 @@ def _final_stage() -> list[tuple[str, str]]:
         instruction = instruction.upper()
         if instruction == "FROM":
             stages.append([])
+        elif not stages:
+            continue  # a global ARG before the first FROM belongs to no stage
         stages[-1].append((instruction, args.strip()))
+    assert stages, "Dockerfile has no FROM"
     return stages[-1]
 
 
@@ -72,7 +76,7 @@ def _env() -> dict[str, str]:
     for name, args in _final_stage():
         if name != "ENV":
             continue
-        for pair in args.split():
+        for pair in shlex.split(args):
             key, sep, value = pair.partition("=")
             assert sep, f"ENV {pair!r} is not KEY=value"
             env[key] = value

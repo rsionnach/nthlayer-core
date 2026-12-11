@@ -349,6 +349,12 @@ curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
 - **Store.** The image sets `NTHLAYER_STORE_PATH=/data/nthlayer.db`.
   Mount a persistent volume at `/data`, or the store goes when the
   container does. Run one container per volume: SQLite has one writer.
+  `GET /health` does not open the store, so it stays 200 when the store
+  path cannot be written (a volume uid 10001 cannot write, or a
+  `NTHLAYER_STORE_PATH` whose directory does not exist; SQLite creates
+  the file, not its directory). The first store request then answers
+  500. Check a new deployment with a write, as `scripts/docker_smoke.sh`
+  does.
 - **User.** The server runs as the non-root uid/gid 10001. A named
   volume takes `/data`'s ownership from the image; a bind mount or a
   Kubernetes volume must be writable by uid 10001 (in Kubernetes, set
