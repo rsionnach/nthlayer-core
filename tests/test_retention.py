@@ -88,6 +88,22 @@ class TestVerdictRetention:
         assert deleted["verdicts"] == 1
         assert _lineage_rows(store) == []
 
+    def test_lineage_of_a_pruned_chain_cleaned_up_at_every_hop(self, store):
+        """Lineage is the transitive closure, so a pruned chain holds rows
+        two and three hops long; the descendant-side cleanup, the only one
+        since opensrm-zg48, must take them all, an assessment root's
+        included."""
+        _snapshot(store, "csn-old", days_ago=10)
+        _verdict(store, "v-a", days_ago=400, parent_ids=["csn-old"])
+        _verdict(store, "v-b", days_ago=400, parent_ids=["v-a"])
+        _verdict(store, "v-c", days_ago=400, parent_ids=["v-b"])
+        assert max(hops for _, _, hops in _lineage_rows(store)) == 3
+
+        deleted = store.run_retention()
+
+        assert deleted["verdicts"] == 3
+        assert _lineage_rows(store) == []
+
     def test_lineage_to_an_assessment_ancestor_survives(self, store):
         """A kept verdict's lineage to an assessment id is not an orphan
         [opensrm-zg48]. nthlayer-workers' fetch_incident_chain reads an
