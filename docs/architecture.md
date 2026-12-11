@@ -312,7 +312,12 @@ Core-specific methods (not on the VerdictStore ABC):
   a core that ignored the parameter.
 - `ancestors_of(verdict_id, max_hops=None)` → `list[dict]` — ordered
   by hop distance.
-- `descendants_of(verdict_id)` → `list[dict]`.
+- `descendants_of(verdict_id)` → `list[dict]`. Any ancestor id works,
+  an assessment's included: lineage has no foreign key, and workers'
+  `fetch_incident_chain` reads an incident's chain as the descendants of
+  its correlation_snapshot assessment id (pinned by
+  `test_descendants_of_an_assessment_id_returns_the_chain_that_names_it`,
+  opensrm-brms).
 - `relations_to(target_id, kinds=None)` → `list[dict]` — relation rows
   (`source_id`, `kind`, `target_id`, `target_kind`) naming the target,
   optionally only of `kinds`; ordered by `source_id`, `kind`. No HTTP
