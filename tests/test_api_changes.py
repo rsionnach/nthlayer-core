@@ -123,8 +123,15 @@ class TestPostChange:
             (_change(change_type="rollout"), "change_type"),
             (_change(occurred_at="2026-12-10T10:00:00"), "occurred_at"),
             (_change(summary="s" * 501), "summary"),
+            # opensrm-pmmz: a short ref or a ref with no name (AUTHORING §6.5
+            # has only component:<namespace>/<name>) is refused, not stored.
+            (_change(service="component:checkout"), "service"),
+            (_change(service="component:default/"), "service"),
         ],
-        ids=["missing-occurred_at", "unknown-type", "naive-timestamp", "summary-501"],
+        ids=[
+            "missing-occurred_at", "unknown-type", "naive-timestamp", "summary-501",
+            "short-component-ref", "ref-without-name",
+        ],
     )
     async def test_post_invalid_422_names_field(self, client, body, field):
         resp = await client.post("/changes", json=body)
@@ -175,6 +182,41 @@ class TestPostChange:
         received = datetime.fromisoformat(row["received_at"])
         assert received.tzinfo is not None
         assert before - timedelta(seconds=1) <= received <= datetime.now(timezone.utc)
+
+
+class TestServiceRefs:
+    """opensrm-pmmz: POST refuses a short component: ref; reads never fail on one."""
+
+    async def test_refused_short_ref_is_not_stored(self, client):
+        assert (await client.post("/changes", json=_change(service="component:checkout"))).status_code == 422
+        for services in (("checkout",), ("component:checkout",)):
+            resp = await _get(client, services=services)
+            assert resp.status_code == 200
+            assert resp.json()["changes"] == []
+
+    async def test_full_ref_is_stored_and_found_by_bare_name(self, client):
+        resp = await client.post("/changes", json=_change(service="component:default/checkout"))
+        assert resp.status_code == 201
+        found = (await _get(client, services=("checkout",))).json()["changes"]
+        assert [c["id"] for c in found] == ["chg-1"]
+
+    async def test_a_retry_of_a_short_ref_stored_before_the_refusal_is_refused(self, client, store):
+        # parse_change runs before the duplicate check, so a sender retrying a
+        # change core stored before opensrm-pmmz gets 422, not 200 duplicate.
+        store.put_change({**_change(service="component:checkout"), "environment": "production",
+                          "received_at": "2026-12-10T10:00:01+00:00"})
+        resp = await client.post("/changes", json=_change(service="component:checkout"))
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["field"] == "service"
+
+    async def test_a_short_ref_stored_before_the_refusal_still_reads(self, client, store):
+        # A row core accepted before opensrm-pmmz: the query filter
+        # (normalize_service_ref, total) must not fail on it.
+        store.put_change({**_change(service="component:checkout"), "environment": "production",
+                          "received_at": "2026-12-10T10:00:01+00:00"})
+        resp = await _get(client, services=("component:checkout",))
+        assert resp.status_code == 200
+        assert [c["id"] for c in resp.json()["changes"]] == ["chg-1"]
 
 
 class TestGetChanges:
