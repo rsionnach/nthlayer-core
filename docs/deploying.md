@@ -335,6 +335,42 @@ A few classes of failure are deliberately not covered here:
   v1.5; the deployment is expected to terminate auth at a reverse
   proxy. See How-to: hardening for production below.
 
+## How-to: run in a container
+
+The repo's `Dockerfile` builds an image that runs `nthlayer-core serve
+--host 0.0.0.0 --port 8000` [opensrm-415r]. Build it from the repo root:
+
+```bash
+docker build -t nthlayer-core .
+docker run -d --name nthlayer-core -p 8000:8000 -v nthlayer-data:/data nthlayer-core
+curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
+```
+
+- **Store.** The image sets `NTHLAYER_STORE_PATH=/data/nthlayer.db`.
+  Mount a persistent volume at `/data`, or the store goes when the
+  container does. Run one container per volume: SQLite has one writer.
+- **Health vs store.** `GET /health` does not open the store, so it
+  stays 200 when the store path cannot be written (a volume uid 10001
+  cannot write, or a `NTHLAYER_STORE_PATH` whose directory does not
+  exist; SQLite creates the file, not its directory). The first store
+  request then answers 500. Check a new deployment with a write, as
+  `scripts/docker_smoke.sh` does.
+- **User.** The server runs as the non-root uid/gid 10001. A named
+  volume takes `/data`'s ownership from the image; a bind mount or a
+  Kubernetes volume must be writable by uid 10001 (in Kubernetes, set
+  `securityContext.fsGroup: 10001`).
+- **Dependencies.** The image installs nthlayer-common from PyPI, within
+  the range `pyproject.toml` declares, not from a sibling checkout.
+- **Configuration.** No secrets are baked in. Pass `NTHLAYER_MANIFESTS_DIR`
+  and the other variables in [Environment variables](#environment-variables)
+  with `-e`. To serve on another port, pass the flags after the image name
+  and publish that port: `docker run -p 9000:9000 -v nthlayer-data:/data
+  nthlayer-core --host 0.0.0.0 --port 9000`.
+
+`scripts/docker_smoke.sh` builds the image and checks it end to end:
+`/health`, the uid, and a verdict surviving a restart on the same volume.
+It publishes on `127.0.0.1:18000`; set `SMOKE_PORT` to use another.
+
 ## How-to: hardening for production
 
 Core in v1.5 ships zero authentication, single-process SQLite, and no

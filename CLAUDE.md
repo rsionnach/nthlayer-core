@@ -156,6 +156,9 @@ contract, or violate the "core is the only writer" invariant.
   Litestream hardening): `docs/deploying.md` (opensrm-tu04.2), pinned by
   `tests/test_deploying_doc_parity.py` (opensrm-tu04.2.1).
 - Build / test / lint / run / CI / release: `AGENTS.md`.
+- Container image: `Dockerfile` (packaging only, opensrm-415r), checked
+  by `tests/test_dockerfile.py` and end to end by `scripts/docker_smoke.sh`;
+  operator notes in `docs/deploying.md` → "How-to: run in a container".
 - Override sidecar conventions (privacy boundary, fail-open, batch
   cardinality): `nthlayer-override-adapter/CLAUDE.md`.
 - nthlayer-common shared model the core depends on:
