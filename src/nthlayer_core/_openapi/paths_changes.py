@@ -80,7 +80,10 @@ PATHS: dict[str, dict] = {
                 "422": {
                     "description": (
                         "Body is not a JSON object (``invalid_json``), or the change "
-                        "failed validation (``change_invalid``, detail ``{field, message}``)."
+                        "failed validation (``change_invalid``, detail ``{field, message}``). "
+                        "A ``service`` written as a ``component:`` ref must be the full "
+                        "``component:<namespace>/<name>``: a short ``component:checkout`` "
+                        "is refused on ``service`` (nthlayer-common's validate_service_ref)."
                     ),
                     "content": _ERROR,
                 },
