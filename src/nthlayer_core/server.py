@@ -422,12 +422,13 @@ def _child_of(
 
     [opensrm-5lo1, opensrm-9pz6; verdict-wire-shape.md decisions 1-3] A
     common ``Verdict`` serialised by ``to_dict``, whose ``outcome`` is the
-    resolution and whose ``relations`` name the original. For one release
-    it also keeps the legacy fields learn and bench still read:
-    ``parent_ids=[original_id]`` (they find the child by lineage) and the
-    top-level ``outcome_status``, ``resolution`` and ``reasoning``.
-    ``type``, ``created_at``, ``service``, ``chain_depth`` and
-    ``pipeline_latency_ms`` are to_dict's own fields.
+    resolution and whose ``relations`` name the original. It also keeps
+    ``parent_ids=[original_id]``, so the child stays a lineage descendant of
+    the original. It no longer mirrors the outcome into top-level
+    ``outcome_status``, ``resolution`` and ``reasoning`` (opensrm-i0jq,
+    Rob's ruling 2026-12-12): learn never read them, and bench reads the
+    derived outcome on the original from 1.8.0. ``type``, ``created_at``, ``service``,
+    ``chain_depth`` and ``pipeline_latency_ms`` are to_dict's own fields.
 
     The judgment is not a decision, so it states no confidence: 0.0 keeps
     the child out of any high-confidence sample.
@@ -448,11 +449,7 @@ def _child_of(
         service=service,
         relations=relations,
     )
-    record = to_dict(child)
-    record["outcome_status"] = outcome.status
-    record["resolution"] = outcome.resolution
-    record["reasoning"] = reasoning
-    return record
+    return to_dict(child)
 
 
 def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
@@ -526,7 +523,7 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     """Resolve a verdict's outcome by creating a NEW outcome_resolution verdict.
 
     The original verdict is NEVER mutated. The child names it by an
-    ``outcome_of`` relation (and, for one release, in ``parent_ids``);
+    ``outcome_of`` relation (and in ``parent_ids``, a lineage link);
     reads of the original then carry the outcome in effect.
     """
     original_id = request.path_params["verdict_id"]

@@ -31,9 +31,10 @@ contract, or violate the "core is the only writer" invariant.
    path writes a stored verdict in place (opensrm-9pz6 removed the last
    one, `Store.update_outcome`, which now only raises because common's
    VerdictStore ABC declares it). Two paths write children, both built by
-   `_child_of` in common's `to_dict` shape with, for one release, the
-   legacy `parent_ids=[original]` and top-level `outcome_status`,
-   `resolution`, `reasoning` that learn and bench read:
+   `_child_of` in common's `to_dict` shape with `parent_ids=[original]`
+   kept; the top-level `outcome_status`, `resolution`, `reasoning` mirror
+   was dropped under opensrm-i0jq (learn never read it; bench reads the
+   derived outcome from 1.8.0; rows stored with it are read unchanged):
    - **Outcome** (`POST /verdicts/{id}/outcome`) writes an
      `outcome_resolution` child naming the original by an `outcome_of`
      relation (verdict-wire-shape.md decision 2).

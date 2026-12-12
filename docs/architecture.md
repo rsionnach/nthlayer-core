@@ -85,13 +85,15 @@ The `outcome_resolution` child is common's `to_dict` of a `Verdict`
 outcome_status (default "confirmed"), resolution, closed_at: now}`,
 `relations = [{kind: outcome_of, id: original_id, target_kind: verdict}]`,
 `service` (copied from original), `chain_depth=original.chain_depth+1`,
-`pipeline_latency_ms`. For one release it also keeps
-`parent_ids=[original_id]` and the top-level `outcome_status`,
-`resolution` and `reasoning`, because learn and bench still read that
-legacy shape.
+`pipeline_latency_ms`. It also keeps `parent_ids=[original_id]`, so the
+child stays a lineage descendant of the original. Until opensrm-i0jq it
+also mirrored the outcome into top-level `outcome_status`, `resolution`
+and `reasoning`. No released reader needs it: learn never read those
+fields, and bench reads the derived outcome on the original from 1.8.0.
+Rows stored with the mirror are read unchanged.
 
 The override child [opensrm-9pz6] is built by the same `_child_of`, so it
-has the same shape and legacy mirror, with: `id = override-{original_id}`;
+has the same shape and `parent_ids`, with: `id = override-{original_id}`;
 `created_at` and `outcome.closed_at` = the event's `timestamp` (the
 reversal's own time, which C3 ranks on); subject summary `Override of
 verdict {id}`; judgment `reasoning` = the event's `reason`; `outcome =
@@ -446,7 +448,7 @@ Core-specific methods (not on the VerdictStore ABC):
   Store. `pre_redacted=True` means the reviewer is stored plaintext in the
   child's `outcome.override.by`.
 - `test_override_child.py` (opensrm-9pz6) — the whole stored child vs the
-  expected `to_dict` record and legacy mirror under a frozen clock, the
+  expected `to_dict` record (no top-level mirror) under a frozen clock, the
   original unchanged, derived reads (`reversed`, outcome in effect), replay
   200 / 409 per field with nothing written, legacy in-place rows, 422 on
   the derived outcome, non-canonical verdicts, decision_id with and
@@ -473,7 +475,8 @@ Core-specific methods (not on the VerdictStore ABC):
   (latest timestamp, rowid tie-break, offsets, naive as UTC), C2 reversed,
   the overlay on every read surface, `Store.get` raw, legacy in-place
   overrides read reversed, stored
-  rows unchanged, and the canonical /outcome child with its legacy mirror.
+  rows unchanged, and the canonical /outcome child, `parent_ids` kept and
+  no top-level mirror (opensrm-i0jq).
 - `test_store_verdictstore.py` (opensrm-jmy.18 B0) —
   TestStoreIsVerdictStore, TestPutAndGet, TestQuery (filter / limit),
   TestUnimplementedSemantics (accuracy / expire / update_outcome raise),
