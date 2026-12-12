@@ -461,8 +461,11 @@ class TestReadSurfaces:
 # -- POST /verdicts/{id}/outcome (ruling 2) --
 
 
-_LEGACY_MIRRORED = ("type", "created_at", "outcome_status", "resolution", "reasoning",
-                    "parent_ids", "chain_depth", "pipeline_latency_ms", "service")
+# The legacy top-level fields the /outcome child still carries, all of them
+# to_dict's own; parent_ids keeps it a lineage descendant (opensrm-i0jq).
+_LEGACY_KEPT = ("type", "created_at", "parent_ids", "chain_depth", "pipeline_latency_ms", "service")
+# The outcome no longer mirrored to the top level (opensrm-i0jq).
+_MIRROR_DROPPED = ("outcome_status", "resolution", "reasoning")
 
 
 # What POST /verdicts stores as created_at without checking it: a string
@@ -522,10 +525,11 @@ class _FrozenClock(datetime):
 class TestPostOutcome:
     async def test_child_is_the_whole_expected_record(self, client, store, monkeypatch):
         """Ruling 2: the stored child is exactly common's to_dict of the
-        resolution Verdict, plus the legacy fields learn and bench read for
-        one release. Compared whole, with the clock fixed, so no field the
+        resolution Verdict and nothing else: since opensrm-i0jq no top-level
+        outcome mirror. Compared whole, with the clock fixed, so no field the
         handler writes can drift unasserted."""
-        assert len(_LEGACY_MIRRORED) == 9
+        assert len(_LEGACY_KEPT) == 6
+        assert len(_MIRROR_DROPPED) == 3
         monkeypatch.setattr("nthlayer_core.server.datetime", _FrozenClock)
         store.put_verdict(_decision("d1"))
         r = await client.post(
@@ -555,10 +559,10 @@ class TestPostOutcome:
                 relations=[Relation(kind="outcome_of", id="d1", target_kind="verdict")],
             )
         )
-        expected |= {"outcome_status": "overridden", "resolution": "fraud", "reasoning": "chargeback"}
         stored = _stored_content(store, "out-d1")
         assert stored == expected
-        assert set(_LEGACY_MIRRORED) <= set(stored)
+        assert set(_LEGACY_KEPT) <= set(stored)
+        assert not set(_MIRROR_DROPPED) & set(stored)
         assert from_dict(stored).relations == [Relation(kind="outcome_of", id="d1", target_kind="verdict")]
         assert store.relations_to("d1") == [
             {"source_id": "out-d1", "kind": "outcome_of", "target_id": "d1", "target_kind": "verdict"}
@@ -586,7 +590,6 @@ class TestPostOutcome:
         assert (await client.post("/verdicts/d1/outcome", json={})).status_code == 201
         stored = _stored_content(store, "out-d1")
         assert stored["outcome"]["status"] == "confirmed"
-        assert stored["outcome_status"] == "confirmed"
 
     async def test_get_original_reads_the_childs_outcome(self, client, store):
         """Decision 2: after /outcome, GET of the original returns the

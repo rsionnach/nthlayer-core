@@ -421,9 +421,9 @@ PATHS: dict[str, dict] = {
                 "``outcome_status`` and ``outcome.resolution`` from "
                 "``resolution``, and a ``relations`` entry "
                 "``{kind: outcome_of, id: <original_id>, target_kind: "
-                "verdict}``. For one release it also carries the legacy "
-                "``parent_ids=[original_id]`` and top-level "
-                "``outcome_status``, ``resolution`` and ``reasoning``. The "
+                "verdict}``. It also carries ``parent_ids=[original_id]``, "
+                "and since opensrm-i0jq no top-level ``outcome_status``, "
+                "``resolution`` or ``reasoning`` mirror. The "
                 "original verdict is never mutated; reads of it return "
                 "the outcome in effect (opensrm-5lo1). The new verdict id "
                 "defaults to ``out-<original_id>`` if not supplied. "
@@ -828,19 +828,20 @@ SCHEMAS: dict[str, dict] = {
             "outcome_status": {
                 "type": "string",
                 "description": (
-                    "Top-level outcome status, set on outcome_resolution "
-                    "verdicts created by POST /verdicts/{id}/outcome; a "
-                    "legacy mirror of ``outcome.status``, kept for one "
-                    "release. "
-                    "Defaults to ``confirmed`` when the request body omits "
-                    "it; otherwise pass-through from the body. No enum is "
-                    "enforced server-side."
+                    "Legacy top-level outcome status, present only on "
+                    "outcome_resolution verdicts stored before "
+                    "opensrm-i0jq (a mirror of ``outcome.status``) or "
+                    "before opensrm-5lo1 (the only status). Children "
+                    "written now carry it in ``outcome.status`` alone. No "
+                    "enum is enforced server-side."
                 ),
             },
             "resolution": {
                 "description": (
-                    "Operator-supplied resolution detail on "
-                    "outcome_resolution verdicts. Shape is caller-defined."
+                    "Legacy top-level resolution detail, present only on "
+                    "outcome_resolution verdicts stored before "
+                    "opensrm-i0jq; children written now carry it in "
+                    "``outcome.resolution``. Shape is caller-defined."
                 ),
             },
             "reasoning": {

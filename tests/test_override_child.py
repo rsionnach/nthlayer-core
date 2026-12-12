@@ -12,8 +12,8 @@ from the implementation:
   exclude_reason=False>, closed_at=event.timestamp)``; built like the /outcome
   child (producer nthlayer-core, subject {custom, ref <id>, "Override of
   verdict <id>", service}, judgment custom / 0.0 / event.reason), with the
-  same one-release legacy mirror (parent_ids=[id], chain_depth+1, top-level
-  outcome_status / resolution / reasoning); timestamp event.timestamp; id
+  same parent_ids=[id] and chain_depth+1, and since opensrm-i0jq no top-level
+  outcome_status / resolution / reasoning mirror; timestamp event.timestamp; id
   ``override-<id>``; type outcome_resolution (common's VALID_VERDICT_TYPES
   has no reversal type). (2) a second /override on an overridden decision:
   identical payload 200, different 409, nothing written; check and write in
@@ -198,9 +198,6 @@ def _expected_child(original: dict, body: dict) -> dict:
             ],
         )
     )
-    record["outcome_status"] = "overridden"
-    record["resolution"] = original["outcome"]["resolution"]
-    record["reasoning"] = body.get("reason")
     return record
 
 
@@ -290,12 +287,14 @@ class TestChildRecord:
         ]
 
     async def test_child_is_a_lineage_descendant(self, store, client):
-        """The legacy mirror: learn finds the overridden child by lineage."""
+        """parent_ids is kept: the child is still a lineage descendant, with
+        no top-level outcome mirror (opensrm-i0jq)."""
         store.put_verdict(_decision())
         await client.post("/verdicts/d1/override", json=_body())
         desc = (await client.get("/verdicts/d1/descendants")).json()
         assert [v["id"] for v in desc] == ["override-d1"]
-        assert desc[0]["outcome_status"] == "overridden"
+        assert desc[0]["outcome"]["status"] == "overridden"
+        assert not {"outcome_status", "resolution", "reasoning"} & set(desc[0])
 
     async def test_optional_fields_absent(self, store, client):
         """A minimal event: the optional Override fields and reasoning are None."""
