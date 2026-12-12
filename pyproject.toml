@@ -34,6 +34,8 @@ dependencies = [
     # ChangeEvent and change_to_dict, added in 5.18.0.
     # 5.19.0 (opensrm-dnwp): server.py and store.py import build_override and
     # OPEN_FOR_OVERRIDE by their public names, made public in 5.19.0.
+    # 5.21.0 (opensrm-pmmz): parse_change refuses a short component: service
+    # ref (validate_service_ref), so POST /changes answers 422 on it.
     "nthlayer-common>=5.21.0,<6.0.0",
     "starlette>=0.40",
     "uvicorn>=0.30",
