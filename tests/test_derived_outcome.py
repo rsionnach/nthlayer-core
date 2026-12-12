@@ -461,9 +461,9 @@ class TestReadSurfaces:
 # -- POST /verdicts/{id}/outcome (ruling 2) --
 
 
-# The legacy top-level fields the /outcome child still carries, all of them
-# to_dict's own; parent_ids keeps it a lineage descendant (opensrm-i0jq).
-_LEGACY_KEPT = ("type", "created_at", "parent_ids", "chain_depth", "pipeline_latency_ms", "service")
+# The top-level fields the /outcome child carries besides to_dict's nested
+# ones, all of them to_dict's own; parent_ids keeps it a lineage descendant (opensrm-i0jq).
+_TOP_LEVEL_KEPT = ("type", "created_at", "parent_ids", "chain_depth", "pipeline_latency_ms", "service")
 # The outcome no longer mirrored to the top level (opensrm-i0jq).
 _MIRROR_DROPPED = ("outcome_status", "resolution", "reasoning")
 
@@ -528,7 +528,7 @@ class TestPostOutcome:
         resolution Verdict and nothing else: since opensrm-i0jq no top-level
         outcome mirror. Compared whole, with the clock fixed, so no field the
         handler writes can drift unasserted."""
-        assert len(_LEGACY_KEPT) == 6
+        assert len(_TOP_LEVEL_KEPT) == 6
         assert len(_MIRROR_DROPPED) == 3
         monkeypatch.setattr("nthlayer_core.server.datetime", _FrozenClock)
         store.put_verdict(_decision("d1"))
@@ -561,7 +561,7 @@ class TestPostOutcome:
         )
         stored = _stored_content(store, "out-d1")
         assert stored == expected
-        assert set(_LEGACY_KEPT) <= set(stored)
+        assert set(_TOP_LEVEL_KEPT) <= set(stored)
         assert not set(_MIRROR_DROPPED) & set(stored)
         assert from_dict(stored).relations == [Relation(kind="outcome_of", id="d1", target_kind="verdict")]
         assert store.relations_to("d1") == [

@@ -2541,7 +2541,7 @@
             "description": "Legacy top-level resolution detail, present only on outcome_resolution verdicts stored before opensrm-i0jq; children written now carry it in ``outcome.resolution``. Shape is caller-defined."
           },
           "reasoning": {
-            "description": "Operator-supplied free-form reasoning on outcome_resolution verdicts."
+            "description": "Legacy top-level reasoning, present only on outcome_resolution verdicts stored before opensrm-i0jq; children written now carry it in ``judgment.reasoning``."
           },
           "pipeline_latency_ms": {
             "type": [

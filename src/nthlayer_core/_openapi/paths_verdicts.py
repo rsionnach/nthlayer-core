@@ -846,8 +846,10 @@ SCHEMAS: dict[str, dict] = {
             },
             "reasoning": {
                 "description": (
-                    "Operator-supplied free-form reasoning on "
-                    "outcome_resolution verdicts."
+                    "Legacy top-level reasoning, present only on "
+                    "outcome_resolution verdicts stored before "
+                    "opensrm-i0jq; children written now carry it in "
+                    "``judgment.reasoning``."
                 ),
             },
             "pipeline_latency_ms": {

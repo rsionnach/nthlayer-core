@@ -165,7 +165,8 @@ def _override_for(body: dict) -> Override:
 
 
 def _expected_child(original: dict, body: dict) -> dict:
-    """Ruling 1's child, with the one-release legacy mirror."""
+    """Ruling 1's child: common's to_dict, parent_ids kept, no top-level
+    outcome mirror (opensrm-i0jq)."""
     vid = original["id"]
     # Core's created_at is UTC text (it filters and orders on it as text).
     ts = datetime.fromisoformat(body["timestamp"]).astimezone(timezone.utc)

@@ -425,9 +425,9 @@ def _child_of(
     resolution and whose ``relations`` name the original. It also keeps
     ``parent_ids=[original_id]``, so the child stays a lineage descendant of
     the original. It no longer mirrors the outcome into top-level
-    ``outcome_status``, ``resolution`` and ``reasoning``: learn and bench
-    read the derived outcome on the original instead (opensrm-i0jq, Rob's
-    ruling 2026-12-12). ``type``, ``created_at``, ``service``,
+    ``outcome_status``, ``resolution`` and ``reasoning`` (opensrm-i0jq,
+    Rob's ruling 2026-12-12): learn never read them, and bench reads the
+    derived outcome on the original from 1.8.0. ``type``, ``created_at``, ``service``,
     ``chain_depth`` and ``pipeline_latency_ms`` are to_dict's own fields.
 
     The judgment is not a decision, so it states no confidence: 0.0 keeps
@@ -523,7 +523,7 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     """Resolve a verdict's outcome by creating a NEW outcome_resolution verdict.
 
     The original verdict is NEVER mutated. The child names it by an
-    ``outcome_of`` relation (and, for one release, in ``parent_ids``);
+    ``outcome_of`` relation (and in ``parent_ids``, a lineage link);
     reads of the original then carry the outcome in effect.
     """
     original_id = request.path_params["verdict_id"]
