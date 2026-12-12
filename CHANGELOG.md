@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.5.0](https://github.com/rsionnach/nthlayer-core/compare/v4.4.4...v4.5.0) (2026-12-12)
+
+
+### Features
+
+* outcome children drop the top-level mirror (opensrm-i0jq) ([a2de142](https://github.com/rsionnach/nthlayer-core/commit/a2de1428817359225f9b455d5850ce8eee900e2b))
+
+
+### Documentation
+
+* fold in advisory wording fixes (opensrm-i0jq) ([a3525b8](https://github.com/rsionnach/nthlayer-core/commit/a3525b8524ec3f9779c99b5e2896af62e5ef4f5a))
+
 ## [4.4.4](https://github.com/rsionnach/nthlayer-core/compare/v4.4.3...v4.4.4) (2026-12-12)
 
 
