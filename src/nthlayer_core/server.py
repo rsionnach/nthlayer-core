@@ -632,6 +632,9 @@ async def post_verdict_override(request: Request) -> JSONResponse:
         )
         return JSONResponse({"error": "conflict"}, status_code=409)
     if result == OVERRIDE_NOT_OPEN:
+        # Logged as override_blocked_by_status, the name nthlayer-common's
+        # override ingestion logs for the same refusal; the wire code below
+        # is override_not_open. Grep for either [opensrm-j6n1].
         logger.warning(
             "override_blocked_by_status",
             verdict_id=verdict_id,
