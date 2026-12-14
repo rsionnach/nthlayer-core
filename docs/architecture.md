@@ -48,7 +48,8 @@ nthlayer-core/
                   # pre_redacted=True (privacy applied once at the
                   # sidecar boundary); returns 200 {id,
                   # status:"overridden"} / 404 verdict_not_found / 409
-                  # conflict / 422 validation_error / 400
+                  # conflict / 422 override_not_open or
+                  # validation_error / 400
                   # decision_id_mismatch (body vs the stored
                   # decision_id, else the verdict id).
     store.py      # Unified SQLite store: Store class formally
