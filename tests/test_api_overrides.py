@@ -155,6 +155,27 @@ async def test_override_schema_failure_returns_422(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_override_bad_timestamp_returns_422_with_detail(tmp_path):
+    """A refused body carries a detail; a not-open override does not, so
+    the two 422s stay distinct [opensrm-921s]."""
+    store = Store(str(tmp_path / "test.db"))
+    _seed_pending(store, "dec-6")
+    server.set_store(store)
+
+    transport = ASGITransport(app=server.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(
+            "/verdicts/dec-6/override", json=_body("dec-6", timestamp="not-a-timestamp")
+        )
+
+    assert resp.status_code == 422
+    assert resp.json()["error"] == "validation_error"
+    assert resp.json()["detail"]
+
+    server.set_store(None)
+
+
+@pytest.mark.asyncio
 async def test_override_conflict_with_existing_returns_409(tmp_path):
     store = Store(str(tmp_path / "test.db"))
     _seed_pending(store, "dec-4")
