@@ -6,6 +6,20 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.6.0](https://github.com/rsionnach/nthlayer-core/compare/v4.5.0...v4.6.0) (2026-12-14)
+
+
+### Features
+
+* a not-open override gets its own 422 code (opensrm-921s) ([fa825c5](https://github.com/rsionnach/nthlayer-core/commit/fa825c5c1dd7d9ab8e99c5367f88609fa2751b40))
+
+
+### Documentation
+
+* advisory fold-in for the not-open log note (opensrm-j6n1) ([27058f1](https://github.com/rsionnach/nthlayer-core/commit/27058f153e4fdb325d662128359202fd73e48735))
+* advisory fold-ins for the not-open 422 (opensrm-921s) ([aedf281](https://github.com/rsionnach/nthlayer-core/commit/aedf2810b7fa56e45e2aa91426f4ccafc8796efb))
+* name the not-open log event and invalid_json 422 (opensrm-j6n1) ([a51cab6](https://github.com/rsionnach/nthlayer-core/commit/a51cab67c849fb2b35dd98cc0691236bbaee4250))
+
 ## [4.5.0](https://github.com/rsionnach/nthlayer-core/compare/v4.4.4...v4.5.0) (2026-12-12)
 
 
