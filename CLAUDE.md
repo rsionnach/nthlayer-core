@@ -62,7 +62,9 @@ contract, or violate the "core is the only writer" invariant.
    child, or a legacy in-place override) answers 200 to an identical
    replay (common's `Override` equality, timestamp included) and 409 to a
    different one, writing nothing; an outcome in effect outside common's
-   `OPEN_FOR_OVERRIDE` is 422; otherwise the child is written. The
+   `OPEN_FOR_OVERRIDE` is 422 `override_not_open`, with no `detail` (its own
+   code since opensrm-921s, so a client cannot read it as a refused body);
+   otherwise the child is written. The
    deterministic child id `override-<id>` backs this up: a duplicate-id
    insert is 409. A verdict with no `outcome` reads pending (common's
    `from_dict` default), so legacy data stays overridable. Pinned by

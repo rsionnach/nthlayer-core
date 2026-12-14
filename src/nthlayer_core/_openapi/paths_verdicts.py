@@ -700,10 +700,12 @@ PATHS: dict[str, dict] = {
                 },
                 "422": {
                     "description": (
-                        "``invalid_json`` (malformed body) or "
-                        "``validation_error`` (override event failed "
-                        "construction — bad timestamp, missing required "
-                        "fields — or the outcome in effect is not pending)."
+                        "``invalid_json`` (malformed body), "
+                        "``validation_error`` with a ``detail`` (override "
+                        "event failed construction — bad timestamp, missing "
+                        "required fields), or ``override_not_open`` with no "
+                        "``detail`` (the body is valid but the outcome in "
+                        "effect is not pending; nothing written)."
                     ),
                     "content": {
                         "application/json": {

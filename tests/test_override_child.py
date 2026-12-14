@@ -463,13 +463,14 @@ class TestStatus:
         rows = _row_count(store)
         resp = await client.post("/verdicts/d1/override", json=_body())
         assert resp.status_code == 422
-        assert resp.json() == {"error": "validation_error"}
+        assert resp.json() == {"error": "override_not_open"}
         assert _row_count(store) == rows
 
     async def test_stored_confirmed_is_422(self, store, client):
         store.put_verdict(_decision(status="confirmed"))
         resp = await client.post("/verdicts/d1/override", json=_body())
         assert resp.status_code == 422
+        assert resp.json() == {"error": "override_not_open"}
 
     async def test_pending_outcome_child_is_open(self, store, client):
         """The stored row is confirmed but an /outcome child put it back to
@@ -510,6 +511,7 @@ class TestNonCanonicalVerdicts:
         })
         resp = await client.post("/verdicts/odd/override", json=_body("odd"))
         assert resp.status_code == 422
+        assert resp.json() == {"error": "override_not_open"}
         assert _stored(store, "override-odd") is None
 
 
