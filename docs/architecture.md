@@ -75,7 +75,7 @@ nthlayer-core/
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
 | `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate. |
-| `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `validation_error` (outcome in effect not pending / schema failure). |
+| `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `override_not_open` (outcome in effect not pending; no `detail`; opensrm-921s) \| 422 `validation_error` (schema failure, with `detail`). |
 
 The `outcome_resolution` child is common's `to_dict` of a `Verdict`
 [opensrm-5lo1]: `id` (default `out-{original_id}`),

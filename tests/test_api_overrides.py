@@ -149,6 +149,7 @@ async def test_override_schema_failure_returns_422(tmp_path):
 
     assert resp.status_code == 422
     assert resp.json()["error"] == "validation_error"
+    assert resp.json()["detail"]
 
     server.set_store(None)
 
@@ -183,8 +184,10 @@ async def test_override_terminal_status_returns_422(tmp_path):
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post("/verdicts/dec-5/override", json=_body("dec-5"))
 
+    # Its own code and no detail, so a client cannot mistake it for a
+    # refused body [opensrm-921s].
     assert resp.status_code == 422
-    assert resp.json()["error"] == "validation_error"
+    assert resp.json() == {"error": "override_not_open"}
 
     server.set_store(None)
 

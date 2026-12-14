@@ -637,7 +637,9 @@ async def post_verdict_override(request: Request) -> JSONResponse:
             verdict_id=verdict_id,
             source_system=event.source_system,
         )
-        return JSONResponse({"error": "validation_error"}, status_code=422)
+        # Its own code, not validation_error: the body was valid, the
+        # outcome in effect is just no longer pending [opensrm-921s].
+        return JSONResponse({"error": "override_not_open"}, status_code=422)
     # OVERRIDE_RECORDED, or OVERRIDE_REPLAYED (identical replay, nothing written).
     return JSONResponse({"id": verdict_id, "status": "overridden"}, status_code=200)
 
