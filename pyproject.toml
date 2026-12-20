@@ -38,7 +38,7 @@ dependencies = [
     # ref (validate_service_ref), so POST /changes answers 422 on it.
     # 5.25.0 (opensrm-smu6): the installed sibling (rule 10).
     # 6.0.0 (opensrm-wb6v.3): an embedded kind: JudgmentSLO item is refused
-    # (opensrm-wb6v); the installed sibling (the floor rule).
+    # (opensrm-wb6v); the installed sibling (rule 10).
     "nthlayer-common>=6.0.0,<7.0.0",
     "starlette>=0.40",
     "uvicorn>=0.30",
