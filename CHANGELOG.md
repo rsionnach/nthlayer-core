@@ -6,6 +6,14 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [4.6.1](https://github.com/rsionnach/nthlayer-core/compare/v4.6.0...v4.6.1) (2026-12-20)
+
+
+### Documentation
+
+* fold advisory notes into the floor comments · opensrm-wb6v.3 ([44eed26](https://github.com/rsionnach/nthlayer-core/commit/44eed26c1e1f4c298d3b93dc4ee4829ab07d8f2f))
+* note the 5.25.0 floor in the dependency comment · opensrm-smu6 ([61b7e98](https://github.com/rsionnach/nthlayer-core/commit/61b7e983ba731ab0b77c41c1ff6fa0a39dbabcb8))
+
 ## [4.6.0](https://github.com/rsionnach/nthlayer-core/compare/v4.5.0...v4.6.0) (2026-12-14)
 
 
