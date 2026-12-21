@@ -559,6 +559,9 @@ class TestPostOutcome:
                 relations=[Relation(kind="outcome_of", id="d1", target_kind="verdict")],
             )
         )
+        # Core's stamp, beside to_dict's fields [opensrm-xgm4]. The test
+        # client runs with no tokens file, so the caller is anonymous.
+        expected["recorded_by"] = "anonymous"
         stored = _stored_content(store, "out-d1")
         assert stored == expected
         assert set(_TOP_LEVEL_KEPT) <= set(stored)

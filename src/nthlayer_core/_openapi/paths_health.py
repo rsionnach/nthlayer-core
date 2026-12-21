@@ -38,4 +38,54 @@ PATHS: dict[str, dict] = {
     },
 }
 
-SCHEMAS: dict[str, dict] = {}
+PATHS["/whoami"] = {
+    "get": {
+        "summary": "The caller as core authenticated it",
+        "description": (
+            "Returns the principal and roles of the caller's bearer token "
+            "[opensrm-xgm4]. `auth` says how core admits callers: `token` "
+            "(NTHLAYER_CORE_TOKENS_FILE set), `open` (loopback bind, no "
+            "tokens file) or `insecure-no-auth` (started with "
+            "--insecure-no-auth). In the last two every caller is "
+            "`anonymous` with every role."
+        ),
+        "operationId": "getWhoami",
+        "tags": ["meta"],
+        "responses": {
+            "200": {
+                "description": "The authenticated caller.",
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/Whoami"},
+                        "examples": {
+                            "token": {"value": {
+                                "principal": "bench-alice", "roles": ["operator"], "auth": "token",
+                            }},
+                            "open": {"value": {
+                                "principal": "anonymous",
+                                "roles": ["operator", "reader", "writer"],
+                                "auth": "open",
+                            }},
+                        },
+                    },
+                },
+            },
+        },
+    },
+}
+
+SCHEMAS: dict[str, dict] = {
+    "Whoami": {
+        "type": "object",
+        "required": ["principal", "roles", "auth"],
+        "properties": {
+            "principal": {"type": "string"},
+            "roles": {
+                "type": "array",
+                "items": {"type": "string", "enum": ["operator", "reader", "writer"]},
+            },
+            "auth": {"type": "string", "enum": ["token", "open", "insecure-no-auth"]},
+        },
+        "additionalProperties": False,
+    },
+}

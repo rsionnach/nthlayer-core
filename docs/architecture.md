@@ -11,7 +11,12 @@ reference.
 nthlayer-core/
   src/nthlayer_core/
     __init__.py
-    cli.py        # nthlayer-core serve [--host 0.0.0.0] [--port 8000]
+    cli.py        # nthlayer-core serve [--host 127.0.0.1] [--port 8000]
+                  # [--insecure-no-auth]; exit 2 on AuthConfigError.
+    auth.py       # Bearer tokens -> principals and roles (opensrm-xgm4,
+                  # D3): tokens file parse, resolve_auth (loopback default,
+                  # refuse a reachable bind without tokens), AuthMiddleware
+                  # (401/403, principal on the scope, core_write log).
     catalogue.py  # ManifestCatalogue: loads/caches OpenSRM manifests
                   # from dir, mtime-based polling (load, poll, get,
                   # list_all, to_dict_list). _manifest_to_dict()
@@ -20,7 +25,10 @@ nthlayer-core/
                   # change-freeze + heartbeat + component-state +
                   # manifests + suppressions HTTP API. set_store() /
                   # set_catalogue() injection. _derive_priority().
-                  # run_server(host, port) via uvicorn.
+                  # run_server(host, port, insecure_no_auth) resolves
+                  # auth, then uvicorn. GET /whoami; _stamped() sets
+                  # recorded_by on stored verdicts, assessments, changes
+                  # and change freezes.
                   # CloudEvents auto-detect (opensrm-saun.1.2): body
                   # with top-level specversion → unwrap envelope
                   # before validation; without → raw dict (back-compat;

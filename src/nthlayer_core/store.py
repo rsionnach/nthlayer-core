@@ -118,8 +118,13 @@ def utc_key(timestamp: str) -> str:
     return utc.isoformat(timespec="microseconds")
 
 
-def _without_received_at(record: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in record.items() if k != "received_at"}
+# Fields core stamps on a change, not the sender: a retry is a duplicate
+# whenever the rest matches, and keeps the first receipt's stamps.
+_CHANGE_CORE_STAMPS = frozenset({"received_at", "recorded_by"})
+
+
+def _without_core_stamps(record: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in record.items() if k not in _CHANGE_CORE_STAMPS}
 
 
 class InvalidComponentState(ValueError):
@@ -918,8 +923,8 @@ class Store(VerdictStore):
 
         ``change`` is change_to_dict's record with core's ``received_at``.
         Returns ``"created"``, or ``"duplicate"`` when the id is stored with
-        identical content (received_at aside, so a retry keeps the first
-        receipt time). The check and the insert share one BEGIN IMMEDIATE
+        identical content (core's received_at and recorded_by aside, so a
+        retry from any caller keeps the first receipt's). The check and the insert share one BEGIN IMMEDIATE
         transaction, so two identical posts store one row.
 
         Raises:
@@ -929,7 +934,7 @@ class Store(VerdictStore):
         with self.write_transaction() as conn:
             row = conn.execute("SELECT content FROM changes WHERE id = ?", (cid,)).fetchone()
             if row is not None:
-                if _without_received_at(json.loads(row["content"])) == _without_received_at(change):
+                if _without_core_stamps(json.loads(row["content"])) == _without_core_stamps(change):
                     return "duplicate"
                 raise ChangeConflict(cid)
             conn.execute(
