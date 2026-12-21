@@ -196,6 +196,29 @@ class TestLoadTokensFile:
         with pytest.raises(AuthConfigError):
             load_tokens_file(path)
 
+    # RFC 8259 §4: names within an object SHOULD be unique; a repeated one is
+    # ambiguous, and json.loads would silently keep the last value.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param(
+                '{"tokens": [{"sha256": "%s", "principal": "bench", '
+                '"roles": ["reader"], "roles": ["operator"]}]}' % ("a" * 64),
+                id="entry-repeats-roles",
+            ),
+            pytest.param(
+                '{"tokens": [], "tokens": [{"sha256": "%s", "principal": "bench", '
+                '"roles": ["reader"]}]}' % ("a" * 64),
+                id="top-level-repeats-tokens",
+            ),
+        ],
+    )
+    def test_repeated_key_refuses(self, tmp_path, text):
+        path = tmp_path / "tokens.json"
+        path.write_text(text)
+        with pytest.raises(AuthConfigError, match="appears twice"):
+            load_tokens_file(path)
+
 
 # -- Which mode core starts in (decision §2) --
 

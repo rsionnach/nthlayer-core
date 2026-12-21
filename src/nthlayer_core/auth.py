@@ -154,10 +154,24 @@ def load_tokens_file(path: str | Path) -> dict[str, Principal]:
     except UnicodeDecodeError as e:
         raise AuthConfigError(f"{TOKENS_FILE_ENV}: {path} is not UTF-8") from e
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_refuse_repeated_keys)
     except json.JSONDecodeError as e:
         raise AuthConfigError(f"{TOKENS_FILE_ENV}: {path} is not valid JSON: {e}") from e
     return parse_tokens(data)
+
+
+def _refuse_repeated_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Refuse a JSON object that names a key twice.
+
+    ``json.loads`` keeps the last value, so a repeated ``roles`` would grant
+    whatever came last with no error.
+    """
+    obj: dict[str, object] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise AuthConfigError(f"{TOKENS_FILE_ENV}: key {key!r} appears twice in one object")
+        obj[key] = value
+    return obj
 
 
 def _token_config(path: str) -> AuthConfig:
