@@ -924,8 +924,9 @@ class Store(VerdictStore):
         ``change`` is change_to_dict's record with core's ``received_at``.
         Returns ``"created"``, or ``"duplicate"`` when the id is stored with
         identical content (core's received_at and recorded_by aside, so a
-        retry from any caller keeps the first receipt's). The check and the insert share one BEGIN IMMEDIATE
-        transaction, so two identical posts store one row.
+        retry from any caller keeps the first receipt's stamps). The check
+        and the insert share one BEGIN IMMEDIATE transaction, so two
+        identical posts store one row.
 
         Raises:
             ChangeConflict: the id is stored with different content.

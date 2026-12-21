@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from nthlayer_core.auth import OPEN_PATHS
 from nthlayer_core._openapi import (
     paths_assessments_cases,
     paths_changes,
@@ -51,8 +52,6 @@ def _build_paths() -> dict[str, dict[str, Any]]:
     return paths
 
 
-# Paths that need no bearer token (auth.OPEN_PATHS) [opensrm-xgm4].
-_OPEN_PATHS = frozenset({"/health"})
 _HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options"})
 
 # Shared under components.responses, referenced by status code.
@@ -90,7 +89,7 @@ def _apply_security(paths: dict[str, dict[str, Any]]) -> None:
         for method, op in item.items():
             if method not in _HTTP_METHODS:
                 continue
-            if path in _OPEN_PATHS:
+            if path in OPEN_PATHS:
                 op["security"] = []
             else:
                 for code, name in _AUTH_RESPONSE_REFS.items():

@@ -66,7 +66,7 @@ class AuthMode(str, Enum):
     # Loopback bind with no tokens file: today's behaviour, for the demo and
     # local development.
     OPEN = "open"
-    # Non-loopback (or any) bind with no tokens, by explicit operator choice.
+    # Any bind with no tokens file, chosen explicitly with --insecure-no-auth.
     INSECURE = "insecure-no-auth"
 
 
@@ -277,6 +277,13 @@ def _unauthorized() -> JSONResponse:
     )
 
 
+def _forbidden(needed: frozenset[str]) -> JSONResponse:
+    return JSONResponse(
+        {"error": "forbidden", "detail": {"required_roles": sorted(needed)}},
+        status_code=403,
+    )
+
+
 class AuthMiddleware:
     """Admit, refuse and record callers of every route but OPEN_PATHS.
 
@@ -310,10 +317,7 @@ class AuthMiddleware:
                     "core_auth_refused", status=403, method=method,
                     path=scope["path"], principal=principal.name,
                 )
-                await JSONResponse(
-                    {"error": "forbidden", "detail": {"required_roles": sorted(needed)}},
-                    status_code=403,
-                )(scope, receive, send)
+                await _forbidden(needed)(scope, receive, send)
                 return
         else:
             principal = ANONYMOUS_PRINCIPAL
