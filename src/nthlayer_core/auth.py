@@ -13,8 +13,9 @@ Tokens file (path from ``NTHLAYER_CORE_TOKENS_FILE``), JSON::
     ]}
 
 Only the SHA-256 of each token is stored, so the file is not itself a
-credential. Anything malformed refuses startup: a tokens file that is half
-read would run with fewer callers locked out than the operator intended.
+credential. Anything malformed refuses startup rather than skipping the bad
+entry: a server that guessed at what the operator meant would admit callers,
+or refuse them, by a rule nobody wrote down.
 
 Roles: ``reader`` may call read methods (GET, HEAD, OPTIONS); ``writer``
 (workers, the adapter) and ``operator`` (a human at Bench) may call every
@@ -157,6 +158,14 @@ def load_tokens_file(path: str | Path) -> dict[str, Principal]:
     return parse_tokens(data)
 
 
+def _token_config(path: str) -> AuthConfig:
+    """Token mode from the tokens file at ``path``. A blank value is a
+    mistake, not "no tokens": treating it as unset would fail open."""
+    if not path.strip():
+        raise AuthConfigError(f"{TOKENS_FILE_ENV} is set but empty")
+    return AuthConfig(AuthMode.TOKEN, load_tokens_file(path))
+
+
 def is_loopback(host: str) -> bool:
     """True only for a host that cannot be reached from another machine.
 
@@ -185,13 +194,11 @@ def resolve_auth(
     env = os.environ if environ is None else environ
     path = env.get(TOKENS_FILE_ENV)
     if path is not None:
-        if not path.strip():
-            raise AuthConfigError(f"{TOKENS_FILE_ENV} is set but empty")
         if insecure_no_auth:
             raise AuthConfigError(
                 f"--insecure-no-auth conflicts with {TOKENS_FILE_ENV}; pass one or the other"
             )
-        return AuthConfig(AuthMode.TOKEN, load_tokens_file(path))
+        return _token_config(path)
     if insecure_no_auth:
         return AuthConfig(AuthMode.INSECURE)
     if is_loopback(host):
@@ -235,12 +242,7 @@ def get_auth() -> AuthConfig:
         # Spelled out, not TOKENS_FILE_ENV: tests/test_deploying_doc_parity.py
         # finds the variables core reads by their literal lookups.
         path = os.environ.get("NTHLAYER_CORE_TOKENS_FILE")
-        if path is not None:
-            if not path.strip():
-                raise AuthConfigError(f"{TOKENS_FILE_ENV} is set but empty")
-            _config = AuthConfig(AuthMode.TOKEN, load_tokens_file(path))
-        else:
-            _config = OPEN_CONFIG
+        _config = OPEN_CONFIG if path is None else _token_config(path)
     return _config
 
 
