@@ -139,6 +139,8 @@ class TestParseTokens:
             pytest.param({"tokens": {}}, id="tokens-not-a-list"),
             pytest.param({"tokens": [_entry("a", "p", ["reader"])], "version": 1}, id="extra-top-key"),
             pytest.param({"tokens": ["abc"]}, id="entry-not-an-object"),
+            # A list entry: set() of it must not escape as TypeError.
+            pytest.param({"tokens": [["x"]]}, id="entry-a-list-of-lists"),
             pytest.param({"tokens": [{"sha256": _sha("a"), "principal": "p"}]}, id="missing-roles"),
             # Valid roles beside the stray key, so only the exact-keys rule
             # (decision (b), deploying.md "exactly the three keys") refuses it.
@@ -164,6 +166,8 @@ class TestParseTokens:
             pytest.param({"tokens": [_entry("a", "anonymous", ["reader"])]}, id="reserved-principal"),
             pytest.param({"tokens": [_entry("a", "p", [])]}, id="no-roles"),
             pytest.param({"tokens": [_entry("a", "p", "writer")]}, id="roles-not-a-list"),
+            # Its keys are known roles, so only the list rule refuses it.
+            pytest.param({"tokens": [_entry("a", "p", {"reader": True})]}, id="roles-an-object"),
             pytest.param({"tokens": [_entry("a", "p", ["admin"])]}, id="unknown-role"),
             pytest.param({"tokens": [_entry("a", "p", [["writer"]])]}, id="role-a-list"),
             pytest.param({"tokens": [_entry("a", "p", [{"writer": 1}])]}, id="role-an-object"),
@@ -333,6 +337,19 @@ class TestCli:
         assert bound == [{"host": "0.0.0.0", "port": 8000}]
         assert get_auth().mode is AuthMode.INSECURE
 
+    # D3 §2: --insecure-no-auth is logged at startup, loudly.
+    @pytest.mark.parametrize("argv,event,level", [
+        (["--host", "0.0.0.0", "--insecure-no-auth"], "core_auth_insecure_no_auth", "warning"),
+        ([], "core_auth_open_loopback", "info"),
+    ], ids=["insecure", "open-loopback"])
+    def test_startup_logs_the_mode(self, monkeypatch, argv, event, level):
+        monkeypatch.setattr("nthlayer_core.server.uvicorn.run", lambda *a, **k: None)
+        monkeypatch.setattr("sys.argv", ["nthlayer-core", "serve", *argv])
+        with structlog.testing.capture_logs() as logs:
+            cli.main()
+        assert [(e["event"], e["log_level"]) for e in logs
+                if e["event"].startswith("core_auth_")] == [(event, level)]
+
 
 # -- Requests in token mode (decision §1) --
 
@@ -400,6 +417,12 @@ class TestTokenMode:
     @pytest.mark.parametrize("token", [READER, WRITER, OPERATOR, BOTH])
     async def test_every_role_may_read(self, client, token):
         assert (await client.get("/verdicts", headers=_bearer(token))).status_code == 200
+
+    # Decision (a): GET, HEAD and OPTIONS are reads, open to any role.
+    @pytest.mark.parametrize("method", ["head", "options"])
+    async def test_reader_may_send_other_read_methods(self, client, method):
+        resp = await getattr(client, method)("/verdicts", headers=_bearer(READER))
+        assert resp.status_code not in (401, 403)
 
     async def test_reader_may_not_write(self, client, store):
         resp = await client.post("/verdicts", json=_verdict(), headers=_bearer(READER))
