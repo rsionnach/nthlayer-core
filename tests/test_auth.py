@@ -140,8 +140,12 @@ class TestParseTokens:
             pytest.param({"tokens": [_entry("a", "p", ["reader"])], "version": 1}, id="extra-top-key"),
             pytest.param({"tokens": ["abc"]}, id="entry-not-an-object"),
             pytest.param({"tokens": [{"sha256": _sha("a"), "principal": "p"}]}, id="missing-roles"),
-            pytest.param({"tokens": [{**_entry("a", "p", []), "roles": None,
-                                      "role": "writer"}]}, id="misspelt-role-key"),
+            # Valid roles beside the stray key, so only the exact-keys rule
+            # (decision (b), deploying.md "exactly the three keys") refuses it.
+            pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "role": "writer"}]},
+                         id="stray-role-key-beside-valid-roles"),
+            pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "comment": "ci"}]},
+                         id="any-extra-key"),
             pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "sha256": _sha("a")[:63]}]},
                          id="digest-too-short"),
             pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "sha256": "g" * 64}]},
@@ -349,6 +353,18 @@ class TestTokenMode:
 
     async def test_header_that_is_not_utf8_is_401(self, client):
         resp = await client.get("/whoami", headers={"Authorization": b"Bearer \xff\xfe"})
+        assert resp.status_code == 401
+
+    @pytest.mark.parametrize("header", [f"Bearer  {WRITER}", f"Bearer {WRITER} "],
+                             ids=["double-space", "trailing-space"])
+    async def test_padded_token_is_401_even_when_its_digest_is_listed(self, client, header):
+        """The token is exactly what follows "Bearer ": a padded value is
+        malformed, refused before lookup, not hashed with its spaces."""
+        set_auth(AuthConfig(AuthMode.TOKEN, parse_tokens({"tokens": [
+            _entry(" " + WRITER, "padded-lead", ["writer"]),
+            _entry(WRITER + " ", "padded-trail", ["writer"]),
+        ]})))
+        resp = await client.get("/whoami", headers={"Authorization": header})
         assert resp.status_code == 401
 
     async def test_scheme_is_case_insensitive(self, client):
