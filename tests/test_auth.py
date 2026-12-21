@@ -161,6 +161,8 @@ class TestParseTokens:
             pytest.param({"tokens": [_entry("a", "p", [])]}, id="no-roles"),
             pytest.param({"tokens": [_entry("a", "p", "writer")]}, id="roles-not-a-list"),
             pytest.param({"tokens": [_entry("a", "p", ["admin"])]}, id="unknown-role"),
+            pytest.param({"tokens": [_entry("a", "p", [["writer"]])]}, id="role-a-list"),
+            pytest.param({"tokens": [_entry("a", "p", [{"writer": 1}])]}, id="role-an-object"),
         ],
     )
     def test_defect_refuses(self, data):

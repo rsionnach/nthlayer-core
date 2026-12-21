@@ -136,6 +136,8 @@ def parse_tokens(data: Any) -> dict[str, Principal]:
         roles = entry["roles"]
         if not isinstance(roles, list) or not roles:
             raise _entry_error(index, "roles must be a non-empty list")
+        if not all(isinstance(r, str) for r in roles):
+            raise _entry_error(index, "every role must be a string")
         unknown = [r for r in roles if r not in ROLES]
         if unknown:
             raise _entry_error(index, f"unknown roles {unknown}; allowed: {sorted(ROLES)}")
