@@ -139,8 +139,9 @@ class TestParseTokens:
             pytest.param({"tokens": {}}, id="tokens-not-a-list"),
             pytest.param({"tokens": [_entry("a", "p", ["reader"])], "version": 1}, id="extra-top-key"),
             pytest.param({"tokens": ["abc"]}, id="entry-not-an-object"),
-            # A list entry: set() of it must not escape as TypeError.
-            pytest.param({"tokens": [["x"]]}, id="entry-a-list-of-lists"),
+            # An entry that is a list holding a list: set() of it would
+            # escape as TypeError, so only the object check refuses it.
+            pytest.param({"tokens": [[["x"]]]}, id="entry-a-list-of-lists"),
             pytest.param({"tokens": [{"sha256": _sha("a"), "principal": "p"}]}, id="missing-roles"),
             # Valid roles beside the stray key, so only the exact-keys rule
             # (decision (b), deploying.md "exactly the three keys") refuses it.
