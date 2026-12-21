@@ -256,9 +256,11 @@ def principal_of(scope: Mapping[str, Any]) -> Principal:
 def _bearer_token(scope: Scope) -> str | None:
     for name, value in scope.get("headers", []):
         if name == b"authorization":
+            # UTF-8, the encoding the token's digest was taken in
+            # (``authenticate``); bytes that are not UTF-8 match no token.
             try:
-                text = value.decode("latin-1")
-            except UnicodeDecodeError:  # pragma: no cover - latin-1 decodes all bytes
+                text = value.decode("utf-8")
+            except UnicodeDecodeError:
                 return None
             scheme, _, token = text.partition(" ")
             if scheme.lower() != "bearer" or not token or token != token.strip():

@@ -273,6 +273,15 @@ class TestGetAuthFromEnvironment:
         assert store.query_verdicts() == []
 
 
+    async def test_unreadable_tokens_file_stops_startup(self, tmp_path, monkeypatch):
+        """The lifespan resolves auth before serving: a server that cannot
+        read its tokens file does not start (and /health never goes green)."""
+        monkeypatch.setenv("NTHLAYER_CORE_TOKENS_FILE", str(tmp_path / "absent.json"))
+        with pytest.raises(AuthConfigError):
+            async with app.router.lifespan_context(app):
+                pass
+
+
 class TestCli:
     def test_default_host_is_loopback(self):
         args = cli.build_parser().parse_args(["serve"])
@@ -329,6 +338,18 @@ class TestTokenMode:
         assert post.json() == {"error": "unauthorized"}
         assert post.headers["www-authenticate"].startswith("Bearer")
         assert store.get_verdict("v1") is None
+
+    async def test_non_ascii_token_matches_its_utf8_digest(self, client):
+        """sha256sum hashes the token's UTF-8 bytes; so does core."""
+        set_auth(AuthConfig(AuthMode.TOKEN, parse_tokens(
+            {"tokens": [_entry("tökén", "intl", ["reader"])]})))
+        resp = await client.get("/whoami", headers={"Authorization": "Bearer tökén".encode()})
+        assert resp.status_code == 200
+        assert resp.json()["principal"] == "intl"
+
+    async def test_header_that_is_not_utf8_is_401(self, client):
+        resp = await client.get("/whoami", headers={"Authorization": b"Bearer \xff\xfe"})
+        assert resp.status_code == 401
 
     async def test_scheme_is_case_insensitive(self, client):
         resp = await client.get("/whoami", headers={"Authorization": f"bearer {WRITER}"})

@@ -12,6 +12,7 @@ Outcome resolution writes a NEW verdict naming the original by an
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from datetime import datetime, timezone
@@ -1377,7 +1378,19 @@ routes = [
     Route("/monitoring/stuck-action-requests", get_stuck_action_requests, methods=["GET"]),
 ]
 
-app = Starlette(routes=routes, middleware=[Middleware(AuthMiddleware)])
+@contextlib.asynccontextmanager
+async def _lifespan(_app: Starlette):
+    """Resolve authentication before serving, so a tokens file that cannot
+    be read stops startup rather than failing every request with a 500
+    (an app served by plain ``uvicorn nthlayer_core.server:app``;
+    ``nthlayer-core serve`` has already resolved it) [opensrm-xgm4]."""
+    get_auth()
+    yield
+
+
+app = Starlette(
+    routes=routes, middleware=[Middleware(AuthMiddleware)], lifespan=_lifespan,
+)
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8000, insecure_no_auth: bool = False):
