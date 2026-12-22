@@ -15,15 +15,20 @@ dependencies = [
     # tests/test_dependency_declarations.py and
     # tests/smoke/test_resolved_dependencies.py; see CLAUDE.md
     # hard rule 10 for why both are needed [opensrm-p3bm].
+    # CI checks out nthlayer-common at the tag v<floor> (scripts/
+    # common_floor_tag.py, .github/workflows/ci.yml), so a common release
+    # changes nothing here until this floor moves. Raise it when core needs a
+    # newer common; the common-main canary shows what a raise would meet
+    # [opensrm-nzs2.2]. Locally the sibling must still equal it (rule 10).
+    # The notes below are the floor's history, oldest first.
     # 4.0.0 moved segments/stability/calibration/audit_backlog/feedback_latency
     # out of manifest.slos into manifest.judgment_thresholds [opensrm-l33e].
     # 5.0.0 gives segments a required `metric` (+ its parameter) and closes
     # every threshold entry [opensrm-7zpz]; catalogue.manifest_to_dict
     # serialises each threshold via threshold_to_v2_entry, common's validated
     # emitter of the v2 spec.judgment_threshold entry, never a hand-copy.
-    # WHY 5.5.0 (opensrm-wo62.1): the version this repo is now built and tested
-    # against (rule 10: the floor is the installed sibling). Bump it on
-    # every nthlayer-common minor release: the floor guard fails until you do.
+    # WHY 5.5.0 (opensrm-wo62.1): the version this repo was then built and
+    # tested against (rule 10: the floor is the installed sibling).
     # History: raised to 5.3.1 (opensrm-dww5, a patch) because its opensrm/v1
     # rejection names a command that runs in a co-install.
     # 5.16.0 (opensrm-6imd): server.py imports VERDICT_ORDER_HEADER and
@@ -59,6 +64,8 @@ dev = [
     "openapi-spec-validator>=0.7",
     # Imported directly by tests/test_api_manifests.py.
     "jsonschema>=4.18",
+    # Imported directly by tests/test_common_floor_tag.py to read the workflows.
+    "pyyaml>=6.0",
     "ruff>=0.8",
 ]
 

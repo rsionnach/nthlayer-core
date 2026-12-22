@@ -57,6 +57,13 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
   `concurrency: cancel-in-progress` + `permissions: contents:read`.
   Closes the prior gap where pytest only fired at release time inside
   the wheel-smoke gate.
+  nthlayer-common is checked out at the tag `v<floor>` that
+  `scripts/common_floor_tag.py` reads from `pyproject.toml`, so a common
+  release changes nothing here until the floor moves (opensrm-nzs2.2).
+- **common-main canary** (`.github/workflows/common-main-canary.yml`):
+  the suite against nthlayer-common's `main`, daily and on dispatch, minus
+  the floor-equality guard. Not a required check; a red run means a bead or
+  a floor raise.
 - `googleapis/release-please-action@v4`. Push to `main` inspects
   Conventional Commits and maintains a release PR that bumps
   `pyproject.toml` and appends `CHANGELOG.md`. Config:

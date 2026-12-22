@@ -8,7 +8,8 @@
 # (`path = "../nthlayer-common"` in pyproject.toml's [tool.uv.sources]).
 # Both repos must be checked out as siblings so the path resolves the
 # same way it does locally. Mirrors the working pattern in
-# nthlayer-workers/.github/workflows/test.yml (opensrm-kx5x).
+# nthlayer-workers/.github/workflows/test.yml (opensrm-kx5x). Since
+# opensrm-nzs2.2 the sibling is checked out at the floor's tag.
 name: CI
 
 on:
@@ -41,11 +42,24 @@ jobs:
         with:
           path: nthlayer-core
 
-      - name: Checkout nthlayer-common (sibling)
+      # nthlayer-common at the tag the floor declares, not floating main, so a
+      # common release changes nothing here until the floor moves; the
+      # common-main canary tests main [opensrm-nzs2.2; nthlayer
+      # docs/superpowers/decisions/dependency-pinning-and-release-cadence.md].
+      # Assigned first, so a refused floor fails the step under bash -e;
+      # `echo "ref=$(...)"` would swallow the exit code and check out main.
+      - name: Read the nthlayer-common floor
+        id: floor
+        run: |
+          ref="$(python3 nthlayer-core/scripts/common_floor_tag.py nthlayer-core/pyproject.toml)"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout nthlayer-common (sibling, at the floor tag)
         uses: actions/checkout@v7
         with:
           repository: rsionnach/nthlayer-common
           path: nthlayer-common
+          ref: ${{ steps.floor.outputs.ref }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -72,11 +86,24 @@ jobs:
         with:
           path: nthlayer-core
 
-      - name: Checkout nthlayer-common (sibling)
+      # nthlayer-common at the tag the floor declares, not floating main, so a
+      # common release changes nothing here until the floor moves; the
+      # common-main canary tests main [opensrm-nzs2.2; nthlayer
+      # docs/superpowers/decisions/dependency-pinning-and-release-cadence.md].
+      # Assigned first, so a refused floor fails the step under bash -e;
+      # `echo "ref=$(...)"` would swallow the exit code and check out main.
+      - name: Read the nthlayer-common floor
+        id: floor
+        run: |
+          ref="$(python3 nthlayer-core/scripts/common_floor_tag.py nthlayer-core/pyproject.toml)"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout nthlayer-common (sibling, at the floor tag)
         uses: actions/checkout@v7
         with:
           repository: rsionnach/nthlayer-common
           path: nthlayer-common
+          ref: ${{ steps.floor.outputs.ref }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
