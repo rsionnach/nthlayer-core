@@ -205,6 +205,23 @@ def _expected_child(original: dict, body: dict) -> dict:
     return record
 
 
+def _outcome_child(target: str, cid: str, *, status: str, ts: datetime) -> dict:
+    """An outcome child naming ``target`` by ``outcome_of``, as /outcome writes it."""
+    return to_dict(
+        Verdict(
+            id=cid,
+            version=1,
+            timestamp=ts,
+            producer=Producer(system="retro"),
+            subject=Subject(type="review", ref=target, summary=f"Outcome of verdict {target}"),
+            judgment=Judgment(action="approve", confidence=0.5),
+            outcome=Outcome(status=status),
+            verdict_type="outcome_resolution",
+            relations=[Relation(kind="outcome_of", id=target, target_kind="verdict")],
+        )
+    )
+
+
 def _stored(store: Store, vid: str) -> dict | None:
     conn = sqlite3.connect(store.path)
     try:
@@ -479,7 +496,9 @@ class TestStatus:
         """The stored row is confirmed but an /outcome child put it back to
         pending: the outcome in effect decides, so the override lands."""
         store.put_verdict(_decision(status="confirmed"))
-        await client.post("/verdicts/d1/outcome", json={"outcome_status": "pending"})
+        # Written to the store: the route refuses an outcome over a confirmed
+        # one [opensrm-c4f3]; a pending child in effect still opens it.
+        store.put_verdict(_outcome_child("d1", "out-d1", status="pending", ts=T_OVERRIDE))
         resp = await client.post("/verdicts/d1/override", json=_body())
         assert resp.status_code == 200
         assert _stored(store, "override-d1") is not None

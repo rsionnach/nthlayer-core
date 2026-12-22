@@ -13,6 +13,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -40,7 +41,7 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.8.0"
+SCHEMA_VERSION = "1.9.0"
 
 _log = structlog.get_logger(__name__)
 
@@ -116,6 +117,56 @@ def utc_key(timestamp: str) -> str:
     except OverflowError as exc:
         raise ValueError("out of range in UTC") from exc
     return utc.isoformat(timespec="microseconds")
+
+
+def _time_key(timestamp: Any) -> Any:
+    """utc_key for a stored or compared verdict, assessment, case or
+    suppression time, kept as lenient as these columns always were.
+
+    The column holds utc_key's fixed-width UTC text, so SQLite's text order
+    is time order: before 1.9.0 it held the producer's spelling, and
+    ``05:00-05:00`` (10:00 UTC) sorted, filtered and was retained by its
+    local-time text [opensrm-urxy]. A time with no zone is read as UTC (as
+    _normalise_timestamp always did); one that does not parse, or is not a
+    string, is kept as it is, so a write it used to accept is not refused.
+    The content stored beside the column is never changed.
+    """
+    if not isinstance(timestamp, str):
+        return timestamp
+    try:
+        parsed = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return timestamp
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        return utc_key(parsed.isoformat())
+    except ValueError:
+        return timestamp
+
+
+# The columns _time_key writes, re-keyed once by the 1.8.0 -> 1.9.0 migration.
+_TIME_KEY_COLUMNS = (
+    ("verdicts", "created_at"),
+    ("assessments", "created_at"),
+    ("cases", "created_at"),
+    ("suppressions", "suppressed_at"),
+)
+
+
+def _predates_time_keys(version: str | None) -> bool:
+    """Whether a store's recorded schema version is older than 1.9.0.
+
+    None (a new database, whose tables are empty) and anything that does not
+    read as X.Y.Z count as older: the re-key is idempotent, so running it
+    needlessly costs one scan and nothing else.
+    """
+    if version is None:
+        return True
+    parts = version.split(".")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return True
+    return tuple(int(part) for part in parts) < (1, 9, 0)
 
 
 # Fields core stamps on a change, not the sender: a retry is a duplicate
@@ -295,6 +346,35 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 """
 
 
+# How long Store waits for the WAL switch when other connections hold the
+# database, and how often it tries [opensrm-gbuc].
+WAL_SWITCH_DEADLINE_SECONDS = 5.0
+WAL_SWITCH_RETRY_SECONDS = 0.02
+
+
+def _switch_to_wal(conn: sqlite3.Connection) -> None:
+    """Put the database in WAL mode, retrying while it is locked.
+
+    Switching a database that is not yet in WAL mode needs an exclusive lock.
+    When several connections open it at once, SQLite can answer "database is
+    locked" at once, without calling the busy handler, because waiting could
+    deadlock; busy_timeout does not cover it [opensrm-gbuc: 8 threads opening
+    a DELETE-mode database failed about 1 run in 6, with or without the
+    timeout set first]. A database already in WAL mode (any deployed core's;
+    the mode persists in the file) makes this a no-op. Any other error, or
+    the lock outlasting the deadline, is raised.
+    """
+    deadline = time.monotonic() + WAL_SWITCH_DEADLINE_SECONDS
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) or time.monotonic() >= deadline:
+                raise
+        time.sleep(WAL_SWITCH_RETRY_SECONDS)
+
+
 class Store(VerdictStore):
     """Unified SQLite store for the core process.
 
@@ -315,9 +395,9 @@ class Store(VerdictStore):
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = sqlite3.connect(self.path, isolation_level=None)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA busy_timeout=5000")
+            _switch_to_wal(conn)
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA temp_store=MEMORY")
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
@@ -365,6 +445,33 @@ class Store(VerdictStore):
                 columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            # 1.8.0 -> 1.9.0 (opensrm-urxy): the time columns hold _time_key's
+            # UTC text. Once, from a store written before 1.9.0; a re-key is
+            # idempotent anyway. Content is not touched.
+            if _predates_time_keys(self._stored_schema_version(conn)):
+                self._rekey_time_columns(conn)
+
+    @staticmethod
+    def _stored_schema_version(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'"
+        ).fetchone()
+        return None if row is None else row["value"]
+
+    @staticmethod
+    def _rekey_time_columns(conn: sqlite3.Connection) -> None:
+        """Rewrite each time column in _time_key's form, row by row."""
+        for table, column in _TIME_KEY_COLUMNS:
+            # Aliased: in a table with an INTEGER PRIMARY KEY, a selected
+            # rowid is named after that column.
+            rows = conn.execute(f"SELECT rowid AS rk, {column} AS t FROM {table}").fetchall()
+            for row in rows:
+                keyed = _time_key(row["t"])
+                if keyed != row["t"]:
+                    conn.execute(
+                        f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                        (keyed, row["rk"]),
+                    )
 
     @staticmethod
     def _backfill_relations(conn: sqlite3.Connection) -> None:
@@ -571,7 +678,7 @@ class Store(VerdictStore):
                 vid,
                 verdict["type"],
                 verdict.get("service"),
-                verdict["created_at"],
+                _time_key(verdict["created_at"]),
                 verdict.get("pipeline_latency_ms"),
                 verdict.get("chain_depth", 0),
                 json.dumps(parent_ids) if parent_ids else "[]",
@@ -870,6 +977,52 @@ class Store(VerdictStore):
                 return OVERRIDE_CONFLICT
         return OVERRIDE_RECORDED
 
+    def record_outcome(
+        self,
+        verdict_id: str,
+        child_id: str,
+        build_child: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> str:
+        """Record an outcome of ``verdict_id`` as a child, or say why not
+        [opensrm-c4f3].
+
+        One BEGIN IMMEDIATE transaction from the first read to the insert, as
+        record_override holds, so an override cannot land between the check
+        and the write. In order:
+
+        - OUTCOME_NOT_FOUND: no verdict has the id.
+        - OUTCOME_DUPLICATE: a verdict already has ``child_id`` (a repeated
+          POST; before this check existed it was the only refusal, and its
+          409 is what learn and respond read as "already written").
+        - OUTCOME_NOT_OPEN: the outcome in effect (read through its
+          outcome children; a verdict with no ``outcome`` reads pending, as
+          common's from_dict does) is not in OPEN_FOR_OUTCOME, so an
+          outcome cannot replace an override or another outcome as the one
+          in effect.
+        - Otherwise ``build_child`` is called with the derived read of the
+          verdict and its result inserted: OUTCOME_RECORDED.
+        """
+        with self.write_transaction() as conn:
+            stored = self._get_stored_verdict(verdict_id)
+            if stored is None:
+                return OUTCOME_NOT_FOUND
+            taken = conn.execute(
+                "SELECT 1 FROM verdicts WHERE id = ?", (child_id,)).fetchone()
+            if taken is not None:
+                return OUTCOME_DUPLICATE
+            current = self._with_derived([stored])[0]
+            if _outcome_status(current) not in OPEN_FOR_OUTCOME:
+                return OUTCOME_NOT_OPEN
+            child = build_child(current)
+            if child.get("id") != child_id:
+                raise ValueError(f"built child id {child.get('id')!r} is not {child_id!r}")
+            relations = parse_relations(child.get("relations"))
+            try:
+                self._insert_verdict(conn, child, relations)
+            except sqlite3.IntegrityError:
+                return OUTCOME_DUPLICATE
+        return OUTCOME_RECORDED
+
     def _recorded_overrides(
         self, conn: sqlite3.Connection, verdict_id: str, stored: dict[str, Any]
     ) -> list[Override | None] | None:
@@ -908,7 +1061,7 @@ class Store(VerdictStore):
                     aid,
                     assessment["service"],
                     assessment["kind"],
-                    assessment["created_at"],
+                    _time_key(assessment["created_at"]),
                     json.dumps(assessment),
                 ),
             )
@@ -1044,7 +1197,7 @@ class Store(VerdictStore):
                     case["kind"],
                     case["priority"],
                     case.get("state", "pending"),
-                    case["created_at"],
+                    _time_key(case["created_at"]),
                     case["underlying_verdict"],
                     case.get("service"),
                     case.get("briefing"),
@@ -1242,7 +1395,8 @@ class Store(VerdictStore):
         An action_request is "stuck" if it was created more than threshold_seconds
         ago and no case references it as underlying_verdict.
         """
-        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=threshold_seconds)).isoformat()
+        cutoff = _time_key(
+            (datetime.now(timezone.utc) - timedelta(seconds=threshold_seconds)).isoformat())
         conn = self._get_conn()
         rows = conn.execute(
             """SELECT v.content FROM verdicts v
@@ -1263,7 +1417,7 @@ class Store(VerdictStore):
                         recorded_by: str | None = None) -> int:
         """Record a suppressed verdict with reason."""
         if suppressed_at is None:
-            suppressed_at = datetime.now(timezone.utc).isoformat()
+            suppressed_at = _time_key(datetime.now(timezone.utc).isoformat())
         else:
             suppressed_at = self._normalise_timestamp(suppressed_at)
         with self.write_transaction() as conn:
@@ -1278,7 +1432,7 @@ class Store(VerdictStore):
 
     @staticmethod
     def _normalise_timestamp(ts: str) -> str:
-        """Normalise an ISO timestamp for consistent string comparison.
+        """A query bound or stored time as _time_key's UTC text.
 
         Handles URL-decoded '+' (space) in timezone offsets: HTTP query
         strings decode '+' as space, so '2026-04-23T12:00:00+00:00'
@@ -1287,13 +1441,7 @@ class Store(VerdictStore):
         """
         # Restore URL-decoded '+' → space in timezone offset (e.g. " 00:00" → "+00:00")
         ts = re.sub(r" (\d{2}:\d{2})$", r"+\1", ts)
-        try:
-            dt = datetime.fromisoformat(ts)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.isoformat()
-        except (ValueError, TypeError):
-            return ts
+        return _time_key(ts)
 
     def query_suppressions(self, *, component: str | None = None,
                            created_after: str | None = None,
@@ -1506,7 +1654,7 @@ class Store(VerdictStore):
 
         with self.write_transaction() as conn:
             # Verdicts: delete old rows no kept verdict reaches.
-            cutoff = (now - timedelta(days=ret.get("verdicts", 365))).isoformat()
+            cutoff = _time_key((now - timedelta(days=ret.get("verdicts", 365))).isoformat())
             self._mark_kept_verdicts(conn, cutoff)
             # What the transitive keep did, before the kept set is dropped:
             # one case or young annotator can pin a long old subgraph, and an
@@ -1550,12 +1698,12 @@ class Store(VerdictStore):
             )
 
             # Assessments
-            cutoff = (now - timedelta(days=ret.get("assessments", 90))).isoformat()
+            cutoff = _time_key((now - timedelta(days=ret.get("assessments", 90))).isoformat())
             result = conn.execute("DELETE FROM assessments WHERE created_at < ?", (cutoff,))
             deleted["assessments"] = result.rowcount
 
             # Cases
-            cutoff = (now - timedelta(days=ret.get("cases", 365))).isoformat()
+            cutoff = _time_key((now - timedelta(days=ret.get("cases", 365))).isoformat())
             result = conn.execute("DELETE FROM cases WHERE created_at < ?", (cutoff,))
             deleted["cases"] = result.rowcount
 
@@ -1573,7 +1721,7 @@ class Store(VerdictStore):
             deleted["heartbeats"] = result.rowcount
 
             # Suppressions
-            cutoff = (now - timedelta(days=ret.get("suppressions", 90))).isoformat()
+            cutoff = _time_key((now - timedelta(days=ret.get("suppressions", 90))).isoformat())
             result = conn.execute("DELETE FROM suppressions WHERE suppressed_at < ?", (cutoff,))
             deleted["suppressions"] = result.rowcount
 
@@ -1611,6 +1759,18 @@ OVERRIDE_REPLAYED = "replayed"
 OVERRIDE_CONFLICT = "conflict"
 OVERRIDE_NOT_OPEN = "not_open"
 OVERRIDE_NOT_FOUND = "not_found"
+
+# Store.record_outcome results [opensrm-c4f3].
+OUTCOME_RECORDED = "recorded"
+OUTCOME_DUPLICATE = "duplicate"
+OUTCOME_NOT_OPEN = "not_open"
+OUTCOME_NOT_FOUND = "not_found"
+
+# The outcome statuses in effect that an outcome may follow: only pending.
+# The same set as common's OPEN_FOR_OVERRIDE today, named apart because it
+# answers a different question (D2/A1: an override reverses a decision; an
+# outcome resolves one still open) [opensrm-c4f3].
+OPEN_FOR_OUTCOME = frozenset({"pending"})
 
 
 def _outcome_status(verdict: dict[str, Any]) -> Any:

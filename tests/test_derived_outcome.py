@@ -576,8 +576,9 @@ class TestPostOutcome:
         carry the time it was recorded: it beats a child dated earlier and
         loses to one dated later."""
         store.put_verdict(_decision("d1"))
+        # Pending, so the route stays open to the /outcome below [opensrm-c4f3].
         store.put_verdict(_child("c-past", "d1", "outcome_of", ts=datetime(2000, 1, 1, tzinfo=timezone.utc),
-                                 status="incorrect"))
+                                 status="pending"))
         before = datetime.now(timezone.utc)
         assert (await client.post("/verdicts/d1/outcome", json={"outcome_status": "partial"})).status_code == 201
         after = datetime.now(timezone.utc)
@@ -631,11 +632,18 @@ class TestPostOutcome:
         assert r.status_code == 409
         assert r.json()["error"] == "duplicate"
 
-    async def test_second_child_with_own_id_takes_effect(self, client, store):
-        """C3 through the route: a later /outcome with its own id is in effect."""
+    async def test_second_outcome_over_a_confirmed_one_is_refused(self, client, store):
+        """A second /outcome, its own id, over one in effect: 422
+        outcome_not_open, nothing written, the first stays in effect
+        [opensrm-c4f3]. C3's latest-wins ranking itself is pinned by the
+        store-written children above."""
         store.put_verdict(_decision("d1"))
-        await client.post("/verdicts/d1/outcome", json={"outcome_status": "confirmed"})
-        await client.post("/verdicts/d1/outcome", json={"outcome_status": "overridden", "id": "o2"})
+        first = await client.post("/verdicts/d1/outcome", json={"outcome_status": "confirmed"})
+        assert first.status_code == 201
+        second = await client.post("/verdicts/d1/outcome", json={"outcome_status": "incorrect", "id": "o2"})
+        assert second.status_code == 422
+        assert second.json() == {"error": "outcome_not_open"}
+        assert store.get("o2") is None
         body = (await client.get("/verdicts/d1")).json()
-        assert body["derived"]["outcome_in_effect_id"] == "o2"
-        assert body["outcome"]["status"] == "overridden"
+        assert body["derived"]["outcome_in_effect_id"] == "out-d1"
+        assert body["outcome"]["status"] == "confirmed"

@@ -37,7 +37,12 @@ contract, or violate the "core is the only writer" invariant.
    derived outcome from 1.8.0; rows stored with it are read unchanged):
    - **Outcome** (`POST /verdicts/{id}/outcome`) writes an
      `outcome_resolution` child naming the original by an `outcome_of`
-     relation (verdict-wire-shape.md decision 2).
+     relation (verdict-wire-shape.md decision 2), only while the outcome in
+     effect is pending: `Store.record_outcome` decides in one `BEGIN
+     IMMEDIATE` transaction, 409 `duplicate` first (a taken child id, the
+     answer learn and respond read as already written), then 422
+     `outcome_not_open` with no `detail` [opensrm-c4f3]. Do not split the
+     check from the write.
    - **Override** (`POST /verdicts/{id}/override`, the override-adapter
      sidecar's path) writes ONE child `override-<id>` naming the original by
      both `reverses` and `outcome_of`, outcome `overridden` carrying the
