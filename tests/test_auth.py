@@ -22,6 +22,9 @@ import pytest
 import structlog
 from httpx import ASGITransport, AsyncClient
 
+from nthlayer_common.verdicts import create as verdict_create
+from nthlayer_common.verdicts.serialise import to_dict
+
 from nthlayer_core import cli
 from nthlayer_core.auth import (
     AuthConfig,
@@ -614,3 +617,91 @@ class TestOpenMode:
         resp = await client.get("/whoami")
         assert resp.json()["auth"] == "insecure-no-auth"
         assert resp.json()["principal"] == "anonymous"
+
+
+# -- Approval records need an operator (D2 rule 1, opensrm-mleh) --
+
+
+def _approval(vid: str = "approval-rem-1") -> dict:
+    """An approval as Bench writes one (nthlayer-bench
+    sre/remediation_approve.build_approval_verdict): common's verdict, wire
+    ``type`` approval, judgment action approve, parent the remediation. The
+    shape respond reads (nthlayer-workers respond/approval._is_approval_of)."""
+    verdict = verdict_create(
+        subject={"type": "custom", "ref": "rem-1", "summary": "approve restart checkout"},
+        judgment={"action": "approve", "confidence": 1.0, "reasoning": ""},
+        producer={"system": "nthlayer-bench", "instance": "operator"},
+    )
+    verdict.id = vid
+    verdict.verdict_type = "approval"
+    verdict.parent_ids = ["rem-1"]
+    verdict.service = "checkout"
+    return to_dict(verdict)
+
+
+def _stored_ids(store: Store) -> list[str]:
+    conn = sqlite3.connect(store.path)
+    try:
+        return [row[0] for row in conn.execute("SELECT id FROM verdicts ORDER BY id")]
+    finally:
+        conn.close()
+
+
+def test_approval_fixture_is_an_approval_record():
+    """The fixture carries the type and judgment respond matches on."""
+    record = _approval()
+    assert record["type"] == "approval"
+    assert record["judgment"]["action"] == "approve"
+    assert record["parent_ids"] == ["rem-1"]
+
+
+@pytest.mark.usefixtures("token_mode")
+class TestApprovalNeedsOperator:
+    async def test_operator_may_approve_and_is_stamped(self, client, store):
+        resp = await client.post("/verdicts", json=_approval(), headers=_bearer(OPERATOR))
+        assert resp.status_code == 201
+        assert _stored_content(store, "verdicts", "id", "approval-rem-1")["recorded_by"] == "bench-alice"
+
+    @pytest.mark.parametrize("token", [WRITER, BOTH], ids=["writer", "reader-and-writer"])
+    async def test_other_writing_roles_get_403_and_nothing_is_stored(self, client, store, token):
+        resp = await client.post("/verdicts", json=_approval(), headers=_bearer(token))
+        assert resp.status_code == 403
+        assert resp.json() == {"error": "forbidden", "detail": {"required_roles": ["operator"]}}
+        assert _stored_ids(store) == []
+
+    async def test_enveloped_approval_from_a_writer_is_403(self, client, store):
+        envelope = {"specversion": "1.0", "id": "e1", "source": "nthlayer-bench",
+                    "type": "nthlayer.verdict", "data": _approval()}
+        resp = await client.post("/verdicts", json=envelope, headers=_bearer(WRITER))
+        assert resp.status_code == 403
+        assert _stored_ids(store) == []
+
+    async def test_refusal_is_logged_with_principal(self, client):
+        with structlog.testing.capture_logs() as logs:
+            await client.post("/verdicts", json=_approval(), headers=_bearer(WRITER))
+        refused = [e for e in logs if e["event"] == "core_auth_refused"]
+        assert [(e["status"], e["principal"], e["verdict_type"]) for e in refused] == [
+            (403, "workers", "approval")]
+
+    @pytest.mark.parametrize("verdict_type", ["remediation", "Approval", "approval_request"])
+    async def test_other_types_from_a_writer_are_stored(self, client, store, verdict_type):
+        """Only the exact type respond matches is an approval."""
+        body = {**_approval("v-other"), "type": verdict_type}
+        resp = await client.post("/verdicts", json=body, headers=_bearer(WRITER))
+        assert resp.status_code == 201
+        assert _stored_ids(store) == ["v-other"]
+
+    async def test_role_is_checked_before_a_duplicate_id(self, client, store):
+        """A writer learns nothing about which approvals exist."""
+        store.put_verdict(_approval())
+        resp = await client.post("/verdicts", json=_approval(), headers=_bearer(WRITER))
+        assert resp.status_code == 403
+
+
+class TestApprovalWithoutTokens:
+    @pytest.mark.parametrize("mode", [AuthMode.OPEN, AuthMode.INSECURE], ids=["open", "insecure"])
+    async def test_anonymous_holds_every_role_and_may_approve(self, client, store, mode):
+        set_auth(AuthConfig(mode))
+        resp = await client.post("/verdicts", json=_approval())
+        assert resp.status_code == 201
+        assert _stored_content(store, "verdicts", "id", "approval-rem-1")["recorded_by"] == "anonymous"

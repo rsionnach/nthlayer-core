@@ -230,12 +230,17 @@ core after editing it.
 | Role | May call |
 |---|---|
 | `reader` | GET routes |
-| `writer` | every route (workers, the override adapter) |
-| `operator` | every route (a human at Bench) |
+| `writer` | every route (workers, the override adapter), but may not post an approval |
+| `operator` | every route (a human at Bench), approvals included |
 
 - A missing, malformed or unknown token is `401 {"error": "unauthorized"}`;
   a token whose roles do not allow the method is `403 {"error":
   "forbidden"}`. `GET /health` needs no token.
+- A verdict of type `approval` (an operator approving a remediation) is
+  stored only from a principal with the `operator` role; from any other it
+  is `403` with `{"required_roles": ["operator"]}` and nothing is stored.
+  Give respond's workers token `writer`, never `operator`, so workers cannot
+  approve what they proposed.
 - `GET /whoami` returns the caller's `principal`, `roles` and the `auth`
   mode: `token`, `open` or `insecure-no-auth`.
 - Core stamps the caller's principal as `recorded_by` on every verdict

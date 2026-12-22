@@ -45,7 +45,9 @@ from nthlayer_common.verdicts.models import (
 )
 from nthlayer_common.verdicts.serialise import to_dict
 from nthlayer_core.auth import (
+    APPROVAL_ROLES,
     AuthMiddleware,
+    forbidden_response,
     get_auth,
     log_auth_mode,
     principal_of,
@@ -316,6 +318,9 @@ async def openapi_json(request: Request) -> JSONResponse:
 
 # -- Verdicts --
 
+# The verdict type of an approval record (D2 rule 1, opensrm-mleh).
+APPROVAL_TYPE = "approval"
+
 async def post_verdict(request: Request) -> JSONResponse:
     """Create a verdict. Immutable after creation.
 
@@ -343,6 +348,19 @@ async def post_verdict(request: Request) -> JSONResponse:
     )
     if err:
         return err
+
+    # D2 rule 1 [opensrm-mleh]: an approval counts only if an operator wrote
+    # it, so core refuses one from any other role. The record's own ``type``
+    # is what respond matches an approval by (workers respond/approval.py).
+    if record["type"] == APPROVAL_TYPE:
+        principal = principal_of(request.scope)
+        if not principal.roles & APPROVAL_ROLES:
+            logger.info(
+                "core_auth_refused", status=403, method=request.method,
+                path=request.url.path, principal=principal.name,
+                verdict_type=APPROVAL_TYPE,
+            )
+            return forbidden_response(APPROVAL_ROLES)
 
     # [opensrm-gz58] relations are indexed for lineage reads and retention,
     # so one the index cannot hold is refused rather than stored unindexed.

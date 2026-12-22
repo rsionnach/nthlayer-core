@@ -40,7 +40,8 @@ PATHS: dict[str, dict] = {
                 "required-field validation or carries a ``relations`` value "
                 "that is not a list of ``{kind, id, target_kind}`` entries "
                 "nthlayer-common's Relation accepts. Duplicate ids return 409 "
-                "``duplicate``. Verdicts are write-once; subsequent "
+                "``duplicate``. A verdict of type ``approval`` needs the "
+                "``operator`` role (403 otherwise). Verdicts are write-once; subsequent "
                 "resolution must use POST /verdicts/{id}/outcome or "
                 "POST /verdicts/{id}/override."
             ),
@@ -92,6 +93,24 @@ PATHS: dict[str, dict] = {
                     "content": {
                         "application/json": {
                             "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        },
+                    },
+                },
+                "403": {
+                    "description": (
+                        "``forbidden`` — the token's roles do not allow a "
+                        "write, or the record's ``type`` is ``approval`` and "
+                        "the caller lacks the ``operator`` role (D2 rule 1, "
+                        "opensrm-mleh). The role is checked before the id, so "
+                        "a refused approval never answers 409."
+                    ),
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                            "examples": {"approval_needs_operator": {"value": {
+                                "error": "forbidden",
+                                "detail": {"required_roles": ["operator"]},
+                            }}},
                         },
                     },
                 },
