@@ -98,6 +98,14 @@ def test_assessments_order_by_instant(store):
     assert [a["id"] for a in store.query_assessments()] == ["a-11", "a-10w", "a-09"]
 
 
+def test_cases_order_by_instant_within_a_priority(store):
+    """query_cases orders by priority, then created_at."""
+    for cid, created in [("c-11", ELEVEN_UTC), ("c-10w", TEN_AS_WEST), ("c-09", NINE_UTC)]:
+        store.put_case({"id": cid, "kind": "approval", "priority": "P1",
+                        "created_at": created, "underlying_verdict": f"v-{cid}"})
+    assert [c["id"] for c in store.query_cases()] == ["c-09", "c-10w", "c-11"]
+
+
 def test_suppressions_filter_by_instant(store):
     store.put_suppression("observe", "flap", "v-1", suppressed_at=TEN_AS_WEST)
     assert len(store.query_suppressions(created_after="2026-12-21T09:30:00+00:00")) == 1
@@ -137,6 +145,7 @@ def _downgrade_to_18(path, spelled: dict[str, str]) -> None:
         for vid, text in spelled.items():
             conn.execute("UPDATE verdicts SET created_at = ? WHERE id = ?", (text, vid))
         conn.execute("UPDATE suppressions SET suppressed_at = ?", (TEN_AS_EAST,))
+        conn.execute("UPDATE assessments SET created_at = ?", (TEN_AS_WEST,))
         conn.execute(
             "UPDATE schema_meta SET value = '1.8.0' WHERE key = 'schema_version'")
     finally:
@@ -149,6 +158,8 @@ def test_opening_a_pre_190_store_rekeys_its_time_columns(tmp_path):
     for vid in ("v-09", "v-10w", "v-11"):
         _put_verdict(store, vid, TEN_UTC)
     store.put_suppression("observe", "flap", "v-1", suppressed_at=TEN_UTC)
+    store.put_assessment({"id": "a-1", "service": "checkout", "kind": "slo_status",
+                          "created_at": TEN_UTC, "data": {}})
     store.close()
     _downgrade_to_18(path, {"v-09": NINE_UTC, "v-10w": TEN_AS_WEST, "v-11": ELEVEN_UTC})
     reopened = Store(path)
@@ -161,6 +172,8 @@ def test_opening_a_pre_190_store_rekeys_its_time_columns(tmp_path):
         }
         assert conn.execute("SELECT suppressed_at FROM suppressions").fetchone()[0] == (
             _utc(TEN_AS_EAST).isoformat(timespec="microseconds"))
+        assert conn.execute("SELECT created_at FROM assessments").fetchone()[0] == (
+            _utc(TEN_AS_WEST).isoformat(timespec="microseconds"))
         assert [v["id"] for v in reopened.query_verdicts(order="asc")] == ["v-09", "v-10w", "v-11"]
     finally:
         reopened.close()

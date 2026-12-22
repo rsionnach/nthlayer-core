@@ -35,6 +35,7 @@ from nthlayer_core.store import (
 
 T_DECIDED = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 T_OVERRIDE = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+RACE_ROUNDS = 30
 
 
 @pytest.fixture
@@ -132,6 +133,25 @@ class TestRoute:
     async def test_a_missing_verdict_is_404(self, client):
         assert (await client.post("/verdicts/nope/outcome", json={})).status_code == 404
 
+    async def test_a_verdict_gone_before_the_write_is_404(self, client, store):
+        """Deleted (say by retention) between the route's read and the
+        transaction: the store's not_found answers 404, not 500."""
+        store.put_verdict(_decision())
+        real = store.record_outcome
+
+        def delete_then_record(verdict_id, child_id, build_child):
+            conn = sqlite3.connect(store.path, isolation_level=None)
+            try:
+                conn.execute("DELETE FROM verdicts WHERE id = ?", (verdict_id,))
+            finally:
+                conn.close()
+            return real(verdict_id, child_id, build_child)
+
+        store.record_outcome = delete_then_record
+        resp = await client.post("/verdicts/d1/outcome", json={})
+        assert resp.status_code == 404
+        assert resp.json() == {"error": "not_found", "detail": {"id": "d1"}}
+
 
 class TestStore:
     def test_results(self, store):
@@ -152,25 +172,32 @@ class TestStore:
             store.record_outcome("d1", "out-d1", lambda current: _decision("other"))
         assert _verdict_ids(store) == before
 
-    def test_two_outcomes_racing_one_lands(self, store):
+    def test_two_outcomes_racing_one_lands(self, tmp_path):
         """Check and write are one transaction: of two outcomes with their
-        own ids on one pending verdict, exactly one is recorded."""
-        store.put_verdict(_decision())
-        barrier = threading.Barrier(2)
-        results: dict[str, str] = {}
+        own ids on one pending verdict, exactly one is recorded, in every one
+        of ROUNDS rounds (one round caught a split transaction about 5 runs
+        in 7)."""
+        for round_no in range(RACE_ROUNDS):
+            store = Store(tmp_path / f"race-{round_no}.db")
+            try:
+                store.put_verdict(_decision())
+                barrier = threading.Barrier(2)
+                results: dict[str, str] = {}
 
-        def attempt(cid: str) -> None:
-            def build(current):
-                return {**_decision(cid, status="confirmed"), "relations": [
-                    {"kind": "outcome_of", "id": "d1", "target_kind": "verdict"}]}
-            barrier.wait()
-            results[cid] = store.record_outcome("d1", cid, build)
+                def attempt(cid: str, store=store, barrier=barrier, results=results) -> None:
+                    def build(current):
+                        return {**_decision(cid, status="confirmed"), "relations": [
+                            {"kind": "outcome_of", "id": "d1", "target_kind": "verdict"}]}
+                    barrier.wait(timeout=10)
+                    results[cid] = store.record_outcome("d1", cid, build)
 
-        threads = [threading.Thread(target=attempt, args=(c,)) for c in ("o-a", "o-b")]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        assert sorted(results.values()) == sorted([OUTCOME_RECORDED, OUTCOME_NOT_OPEN])
-        winner = next(c for c, r in results.items() if r == OUTCOME_RECORDED)
-        assert _verdict_ids(store) == {"d1", winner}
+                threads = [threading.Thread(target=attempt, args=(c,)) for c in ("o-a", "o-b")]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                assert sorted(results.values()) == sorted([OUTCOME_RECORDED, OUTCOME_NOT_OPEN]), round_no
+                winner = next(c for c, r in results.items() if r == OUTCOME_RECORDED)
+                assert _verdict_ids(store) == {"d1", winner}, round_no
+            finally:
+                store.close()
