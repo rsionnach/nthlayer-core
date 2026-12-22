@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -119,31 +120,23 @@ class TestVerdicts:
 
     def test_two_identical_puts_racing_write_one(self, tmp_path):
         """The read and the insert are one transaction: of two identical puts
-        at once, one is created and one is a duplicate, every round."""
+        at once, one is created and one is a duplicate, every round. A put
+        that raises fails the test through ``result()``."""
         for round_no in range(RACE_ROUNDS):
             store = Store(tmp_path / f"race-{round_no}.db")
             try:
                 barrier = threading.Barrier(2)
-                results: list[str] = []
-                errors: list[BaseException] = []
 
-                def put(store=store, barrier=barrier, results=results, errors=errors) -> None:
+                def put(_: int, store=store, barrier=barrier) -> str:
                     barrier.wait(timeout=10)
-                    try:
-                        results.append(store.put_verdict_once(_verdict()))
-                    except BaseException as error:  # recorded, asserted below
-                        errors.append(error)
+                    return store.put_verdict_once(_verdict())
 
-                threads = [threading.Thread(target=put) for _ in range(2)]
-                for t in threads:
-                    t.start()
-                for t in threads:
-                    t.join()
-                assert errors == [], round_no
-                assert sorted(results) == sorted([PUT_CREATED, PUT_DUPLICATE]), round_no
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(put, i) for i in range(2)]
+                    results = sorted(f.result() for f in futures)
+                assert results == sorted([PUT_CREATED, PUT_DUPLICATE]), round_no
             finally:
                 store.close()
-
 
 class TestAssessments:
     async def test_an_identical_repeat_is_200_duplicate(self, client, store):
