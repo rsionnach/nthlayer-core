@@ -136,7 +136,9 @@ class TestParseTokens:
             pytest.param([], id="not-an-object"),
             pytest.param({}, id="no-tokens-key"),
             pytest.param({"tokens": [], }, id="empty-list"),
-            pytest.param({"tokens": {}}, id="tokens-not-a-list"),
+            # Non-empty, so only the list rule refuses them.
+            pytest.param({"tokens": 5}, id="tokens-not-a-list"),
+            pytest.param({"tokens": {"a": 1}}, id="tokens-an-object"),
             pytest.param({"tokens": [_entry("a", "p", ["reader"])], "version": 1}, id="extra-top-key"),
             pytest.param({"tokens": ["abc"]}, id="entry-not-an-object"),
             # An entry that is a list holding a list: set() of it would
@@ -153,7 +155,8 @@ class TestParseTokens:
                          id="digest-too-short"),
             pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "sha256": "g" * 64}]},
                          id="digest-not-hex"),
-            pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "sha256": 7}]},
+            # 64 long, so only the string rule refuses it.
+            pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "sha256": ["a"] * 64}]},
                          id="digest-not-a-string"),
             pytest.param({"tokens": [{**_entry("a", "p", ["reader"]), "sha256": "a"}]},
                          id="plaintext-token-not-a-digest"),
@@ -233,7 +236,8 @@ class TestIsLoopback:
     def test_loopback(self, host):
         assert is_loopback(host)
 
-    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.5", "10.0.0.1", "core.internal", ""])
+    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.5", "10.0.0.1", "core.internal", "",
+                                      "8.8.8.8", "2001:4860:4860::8888"])
     def test_reachable(self, host):
         assert not is_loopback(host)
 
@@ -351,6 +355,25 @@ class TestCli:
         assert [(e["event"], e["log_level"]) for e in logs
                 if e["event"].startswith("core_auth_")] == [(event, level)]
 
+    def test_startup_logs_token_mode(self, monkeypatch, tmp_path):
+        path = tmp_path / "tokens.json"
+        path.write_text(json.dumps(TOKENS_FILE))
+        monkeypatch.setenv("NTHLAYER_CORE_TOKENS_FILE", str(path))
+        monkeypatch.setattr("nthlayer_core.server.uvicorn.run", lambda *a, **k: None)
+        monkeypatch.setattr("sys.argv", ["nthlayer-core", "serve", "--host", "0.0.0.0"])
+        with structlog.testing.capture_logs() as logs:
+            cli.main()
+        assert [(e["event"], e["log_level"]) for e in logs
+                if e["event"].startswith("core_auth_")] == [("core_auth_tokens", "info")]
+
+    def test_run_server_defaults_to_loopback(self, monkeypatch):
+        import nthlayer_core.server as server_module
+
+        bound = []
+        monkeypatch.setattr("nthlayer_core.server.uvicorn.run", lambda *a, **k: bound.append(k))
+        server_module.run_server()
+        assert bound == [{"host": "127.0.0.1", "port": 8000}]
+
 
 # -- Requests in token mode (decision §1) --
 
@@ -406,6 +429,15 @@ class TestTokenMode:
             _entry(WRITER + " ", "padded-trail", ["writer"]),
         ]})))
         resp = await client.get("/whoami", headers={"Authorization": header})
+        assert resp.status_code == 401
+
+    async def test_empty_token_is_401_even_when_its_digest_is_listed(self, client):
+        """deploying.md hashes with ``printf %s "$TOKEN" | sha256sum``; with
+        TOKEN unset that lists sha256 of the empty string, and an empty bearer
+        must still be refused before lookup."""
+        set_auth(AuthConfig(AuthMode.TOKEN, parse_tokens(
+            {"tokens": [_entry("", "unset-token", ["operator"])]})))
+        resp = await client.get("/whoami", headers={"Authorization": "Bearer "})
         assert resp.status_code == 401
 
     async def test_scheme_is_case_insensitive(self, client):
