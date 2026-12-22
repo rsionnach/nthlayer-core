@@ -65,7 +65,7 @@ nthlayer-core/
                   # decision_id, else the verdict id).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
-                  # 12-table schema v1.8.0, WAL mode.
+                  # 12-table schema v1.9.0, WAL mode.
   tests/          # Full HTTP API + store + retention test suite
   tests/smoke/    # Walks every module via pkgutil + asserts every
                   # __all__ resolves; asserts CLI on PATH + --help
@@ -230,7 +230,7 @@ Uses a lookup dict, not regex.
 
 - `GET /health` → `{"status": "ok"}` — liveness check.
 
-## Store (SQLite, v1.8.0 schema)
+## Store (SQLite, v1.9.0 schema)
 
 Unified SQLite store, **owned exclusively by the core process**.
 Workers and bench access via the HTTP API — never directly.
@@ -266,6 +266,27 @@ expired), `cases.resolution_recorded_by`,
 `state` body, which goes back to the component as it sent it. Case, heartbeat
 and suppression reads serve the columns; component state and lifted freezes
 are stored only. Who released a lease is logged (`core_write`), not stored.
+
+**Time columns hold UTC text** [opensrm-urxy, schema 1.9.0].
+`verdicts.created_at`, `assessments.created_at`, `cases.created_at` and
+`suppressions.suppressed_at` hold `utc_key`'s fixed-width UTC spelling
+(`2026-12-21T10:00:00.000000+00:00`), as `changes.occurred_at` always has, so
+SQLite's text order is time order for every range filter, `ORDER BY` and
+retention cutoff. Before 1.9.0 they held the producer's spelling, and
+`05:00:00-05:00` (10:00 UTC) sorted, filtered and was retained as 05:00. A
+time with no zone is read as UTC; one that does not parse is stored as sent,
+never refused. `_migrate` re-keys the columns once, opening a store recorded
+as older than 1.9.0. The verdict and assessment `content` keeps the
+producer's spelling. Case and suppression reads serve the columns, so their
+`created_at` and `suppressed_at` now come back in the UTC form (the same
+instant).
+
+**Opening a database not yet in WAL mode** [opensrm-gbuc]. The WAL switch
+needs an exclusive lock, and several stores racing for it can get
+"database is locked" at once, without the busy handler (SQLite avoids a
+wait that could deadlock). `_switch_to_wal` retries for up to 5 seconds. A
+deployed core's database is already WAL, so this is a new or restored
+database's first open.
 
 ### Design decisions
 
@@ -471,6 +492,14 @@ Core-specific methods (not on the VerdictStore ABC):
   published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the
   column is added, old rows read as they did, other tables are untouched,
   re-opening and several stores opening at once are safe.
+- `test_time_keys.py` (opensrm-urxy) — verdicts, assessments, suppressions,
+  stuck action requests and retention compare instants, each spelled with an
+  offset whose text points the other way, expected values from `datetime`;
+  a store recorded as 1.8.0 is re-keyed once on open, a 1.9.0 one is not.
+- `test_store_open_lock.py` (opensrm-gbuc) — 8 stores opening one DELETE-mode
+  database at once, 30 rounds, all succeed (before the fix about 1 round in
+  6 failed); the WAL-switch retry raises a lock that outlasts its deadline and
+  any other error at once.
 - `test_recorded_by_columns.py` (opensrm-gzbq) — the 1.8.0 principal
   columns: the upgrade of `tests/fixtures/released-5.0.0.sqlite3` (written
   by the published 5.0.0 wheel with `make_released_db.py --all-tables`, a

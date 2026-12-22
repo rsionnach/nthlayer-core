@@ -72,7 +72,7 @@ Cases without an explicit `priority` are derived from `blast_radius` + `has_acti
 
 For step-by-step deployment, troubleshooting, and Litestream hardening, see [`docs/deploying.md`](docs/deploying.md).
 
-## Schema (v1.8.0)
+## Schema (v1.9.0)
 
 12 tables, string IDs, JSON TEXT content:
 
