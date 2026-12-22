@@ -387,7 +387,9 @@ Core-specific methods (not on the VerdictStore ABC):
   raising `RecordConflict(kind, record_id)` for the same id with different
   content [opensrm-rmf9]: the read and the insert in one write transaction,
   as `put_change`. Verdicts and assessments compare their content without
-  `recorded_by`; a case compares `_CASE_CREATION_FIELDS` as stored. The
+  `recorded_by`, exactly as sent (a `created_at` spelled at another offset
+  is different content); a case compares `_CASE_CREATION_FIELDS` as stored,
+  its `created_at` as an instant. A conflict logs `record_conflict`. The
   routes call these; `put_verdict` and the rest stay the plain inserts.
 - `record_outcome(verdict_id, child_id, build_child)` → one of
   `OUTCOME_RECORDED` / `OUTCOME_DUPLICATE` / `OUTCOME_NOT_OPEN` /

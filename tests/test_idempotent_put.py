@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import structlog
 from httpx import ASGITransport, AsyncClient
 from nthlayer_common.verdicts.models import Judgment, Outcome, Producer, Subject, Verdict
 from nthlayer_common.verdicts.serialise import to_dict
@@ -213,3 +214,23 @@ def test_two_identical_puts_racing_write_one(tmp_path, kind, put_once):
             assert results == sorted([PUT_CREATED, PUT_DUPLICATE]), round_no
         finally:
             store.close()
+
+
+CONFLICTS = [
+    ("verdict", "/verdicts", _verdict(confidence=0.9), _verdict(confidence=0.4), "v1"),
+    ("assessment", "/assessments", _snapshot(parent_ids=["a"]), _snapshot(parent_ids=["b"]), "snap-1"),
+    ("case", "/cases", _case(), _case(briefing="something else"), "case-1"),
+]
+assert [kind for kind, *_ in CONFLICTS] == ["verdict", "assessment", "case"]
+
+
+@pytest.mark.parametrize("kind, path, first, second, rid", CONFLICTS,
+                         ids=[kind for kind, *_ in CONFLICTS])
+async def test_a_conflict_logs_the_reused_id(client, kind, path, first, second, rid):
+    """A 409 is a sender reusing an id for different content: logged at info
+    with the id, as change_conflict is, so an operator can find the sender."""
+    assert (await client.post(path, json=first)).status_code == 201
+    with structlog.testing.capture_logs() as logs:
+        assert (await client.post(path, json=second)).status_code == 409
+    assert [e for e in logs if e["event"] == "record_conflict"] == [
+        {"event": "record_conflict", "log_level": "info", "kind": kind, "record_id": rid}]

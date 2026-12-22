@@ -317,11 +317,14 @@ def _child_field(record: dict) -> str | None:
     return None
 
 
-def _duplicate_response(record_id: object) -> JSONResponse:
+def _conflict_response(conflict: RecordConflict) -> JSONResponse:
     """The id is stored with different content: 409 ``duplicate``, the answer
     it always was, which learn and respond read as already written. An
-    identical repeat is 200 instead [opensrm-rmf9]."""
-    return JSONResponse({"error": "duplicate", "detail": {"id": record_id}}, status_code=409)
+    identical repeat is 200 instead [opensrm-rmf9]. Logged with the id, as
+    ``change_conflict`` is, so the operator can find the sender."""
+    logger.info("record_conflict", kind=conflict.kind, record_id=conflict.record_id)
+    return JSONResponse(
+        {"error": "duplicate", "detail": {"id": conflict.record_id}}, status_code=409)
 
 
 def _stamped(record: dict, request: Request) -> dict:
@@ -437,8 +440,8 @@ async def post_verdict(request: Request) -> JSONResponse:
     record = _stamped(record, request)
     try:
         result = _get_store().put_verdict_once(record)
-    except RecordConflict:
-        return _duplicate_response(record["id"])
+    except RecordConflict as conflict:
+        return _conflict_response(conflict)
     except Exception as e:
         return _store_error_response("post_verdict", e, verdict_id=record.get("id"))
     if result == PUT_DUPLICATE:
@@ -802,8 +805,8 @@ async def post_assessment(request: Request) -> JSONResponse:
     record = _stamped(record, request)
     try:
         result = _get_store().put_assessment_once(record)
-    except RecordConflict:
-        return _duplicate_response(record["id"])
+    except RecordConflict as conflict:
+        return _conflict_response(conflict)
     except Exception as e:
         return _store_error_response("post_assessment", e, assessment_id=record.get("id"))
     if result == PUT_DUPLICATE:
@@ -1029,8 +1032,8 @@ async def post_case(request: Request) -> JSONResponse:
 
     try:
         result = _get_store().put_case_once(body, recorded_by=_principal_name(request))
-    except RecordConflict:
-        return _duplicate_response(body["id"])
+    except RecordConflict as conflict:
+        return _conflict_response(conflict)
     except Exception as e:
         return _store_error_response("post_case", e, case_id=body.get("id"))
     if result == PUT_DUPLICATE:
