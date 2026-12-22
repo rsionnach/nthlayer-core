@@ -169,6 +169,52 @@ def _predates_time_keys(version: str | None) -> bool:
     return tuple(int(part) for part in parts) < (1, 9, 0)
 
 
+# Store.put_*_once results [opensrm-rmf9].
+PUT_CREATED = "created"
+PUT_DUPLICATE = "duplicate"
+
+# Fields core stamps on a verdict or assessment, not the sender: a repeat
+# from another principal is still the same record.
+_RECORD_CORE_STAMPS = frozenset({"recorded_by"})
+
+# A case's fields as created, in its columns; the rest is its lifecycle.
+_CASE_CREATION_FIELDS = (
+    "kind", "priority", "created_at", "underlying_verdict", "service", "briefing")
+
+
+class RecordConflict(Exception):
+    """An id already stored with different content [opensrm-rmf9]."""
+
+    def __init__(self, kind: str, record_id: str):
+        super().__init__(f"{kind} {record_id!r} exists with different content")
+        self.kind = kind
+        self.record_id = record_id
+
+
+def _comparable(record: dict[str, Any]) -> Any:
+    """A record as stored JSON reads back, without core's stamps."""
+    return json.loads(json.dumps(
+        {k: v for k, v in record.items() if k not in _RECORD_CORE_STAMPS}))
+
+
+def _repeat_outcome(kind: str, incoming: dict[str, Any], stored: dict[str, Any]) -> str:
+    if _comparable(incoming) == _comparable(stored):
+        return PUT_DUPLICATE
+    raise RecordConflict(kind, incoming["id"])
+
+
+def _case_creation(case: dict[str, Any]) -> dict[str, Any]:
+    """A case body's creation fields as put_case stores them."""
+    return {
+        "kind": case["kind"],
+        "priority": case["priority"],
+        "created_at": _time_key(case["created_at"]),
+        "underlying_verdict": case["underlying_verdict"],
+        "service": case.get("service"),
+        "briefing": case.get("briefing"),
+    }
+
+
 # Fields core stamps on a change, not the sender: a retry is a duplicate
 # whenever the rest matches, and keeps the first receipt's stamps.
 _CHANGE_CORE_STAMPS = frozenset({"received_at", "recorded_by"})
@@ -1052,20 +1098,71 @@ class Store(VerdictStore):
     # -- Assessment operations --
 
     def put_assessment(self, assessment: dict[str, Any]) -> str:
-        aid = assessment["id"]
         with self.write_transaction() as conn:
-            conn.execute(
-                """INSERT INTO assessments (id, service, kind, created_at, content)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (
-                    aid,
-                    assessment["service"],
-                    assessment["kind"],
-                    _time_key(assessment["created_at"]),
-                    json.dumps(assessment),
-                ),
-            )
-        return aid
+            self._insert_assessment(conn, assessment)
+        return assessment["id"]
+
+    @staticmethod
+    def _insert_assessment(conn: sqlite3.Connection, assessment: dict[str, Any]) -> None:
+        conn.execute(
+            """INSERT INTO assessments (id, service, kind, created_at, content)
+               VALUES (?, ?, ?, ?, ?)""",
+            (
+                assessment["id"],
+                assessment["service"],
+                assessment["kind"],
+                _time_key(assessment["created_at"]),
+                json.dumps(assessment),
+            ),
+        )
+
+    # -- Idempotent puts (opensrm-rmf9) --
+
+    def put_verdict_once(self, verdict: dict[str, Any]) -> str:
+        """Write a verdict, or accept a repeat of one already written.
+
+        PUT_CREATED when the id is new; PUT_DUPLICATE when it is stored with
+        the same content (core's own stamps aside), writing nothing; raises
+        RecordConflict when it is stored with different content. One write
+        transaction from the read to the insert, as put_change. Relations are
+        checked as put_verdict checks them, before anything is read.
+        """
+        relations = parse_relations(verdict.get("relations"))
+        with self.write_transaction() as conn:
+            row = conn.execute(
+                "SELECT content FROM verdicts WHERE id = ?", (verdict["id"],)).fetchone()
+            if row is not None:
+                return _repeat_outcome("verdict", verdict, json.loads(row["content"]))
+            self._insert_verdict(conn, verdict, relations)
+        return PUT_CREATED
+
+    def put_assessment_once(self, assessment: dict[str, Any]) -> str:
+        """put_verdict_once for an assessment."""
+        with self.write_transaction() as conn:
+            row = conn.execute(
+                "SELECT content FROM assessments WHERE id = ?", (assessment["id"],)).fetchone()
+            if row is not None:
+                return _repeat_outcome("assessment", assessment, json.loads(row["content"]))
+            self._insert_assessment(conn, assessment)
+        return PUT_CREATED
+
+    def put_case_once(self, case: dict[str, Any], *, recorded_by: str | None = None) -> str:
+        """put_verdict_once for a case, which has no content column: the
+        creation fields in _CASE_CREATION_FIELDS are compared, as stored. Its
+        lifecycle (state, lease, resolution) is not, so a create retried after
+        the case was leased or resolved is still a repeat of the one written.
+        """
+        with self.write_transaction() as conn:
+            row = conn.execute(
+                f"SELECT {', '.join(_CASE_CREATION_FIELDS)} FROM cases WHERE id = ?",
+                (case["id"],),
+            ).fetchone()
+            if row is not None:
+                if dict(row) == _case_creation(case):
+                    return PUT_DUPLICATE
+                raise RecordConflict("case", case["id"])
+            self._insert_case(conn, case, recorded_by)
+        return PUT_CREATED
 
     def get_assessment(self, assessment_id: str) -> dict[str, Any] | None:
         conn = self._get_conn()
@@ -1186,25 +1283,30 @@ class Store(VerdictStore):
     # -- Case operations --
 
     def put_case(self, case: dict[str, Any], *, recorded_by: str | None = None) -> str:
-        cid = case["id"]
         with self.write_transaction() as conn:
-            conn.execute(
-                """INSERT INTO cases (id, kind, priority, state, created_at,
-                   underlying_verdict, service, briefing, recorded_by)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    cid,
-                    case["kind"],
-                    case["priority"],
-                    case.get("state", "pending"),
-                    _time_key(case["created_at"]),
-                    case["underlying_verdict"],
-                    case.get("service"),
-                    case.get("briefing"),
-                    recorded_by,
-                ),
-            )
-        return cid
+            self._insert_case(conn, case, recorded_by)
+        return case["id"]
+
+    @staticmethod
+    def _insert_case(
+        conn: sqlite3.Connection, case: dict[str, Any], recorded_by: str | None
+    ) -> None:
+        conn.execute(
+            """INSERT INTO cases (id, kind, priority, state, created_at,
+               underlying_verdict, service, briefing, recorded_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                case["id"],
+                case["kind"],
+                case["priority"],
+                case.get("state", "pending"),
+                _time_key(case["created_at"]),
+                case["underlying_verdict"],
+                case.get("service"),
+                case.get("briefing"),
+                recorded_by,
+            ),
+        )
 
     def acquire_lease(
         self, case_id: str, holder: str, expires_at: str, *, recorded_by: str | None = None,

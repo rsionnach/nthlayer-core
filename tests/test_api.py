@@ -500,7 +500,7 @@ class TestStoreErrorOpacity:
         def boom(_record):
             raise RuntimeError("UNDISCLOSED: PRAGMA table_info(verdicts) revealed schema")
 
-        monkeypatch.setattr(srv._get_store(), "put_verdict", boom)
+        monkeypatch.setattr(srv._get_store(), "put_verdict_once", boom)
         r = await client.post("/verdicts", json=_verdict())
         assert r.status_code == 500
         body = r.json()
@@ -517,7 +517,7 @@ class TestStoreErrorOpacity:
         def boom(_record):
             raise RuntimeError("INTERNAL: column 'kind' constraint failed")
 
-        monkeypatch.setattr(srv._get_store(), "put_assessment", boom)
+        monkeypatch.setattr(srv._get_store(), "put_assessment_once", boom)
         r = await client.post("/assessments", json=_assessment())
         assert r.status_code == 500
         body = r.json()
@@ -533,7 +533,7 @@ class TestStoreErrorOpacity:
         def boom(_body):
             raise RuntimeError("INTERNAL: foreign key fk_underlying_verdict violated")
 
-        monkeypatch.setattr(srv._get_store(), "put_case", boom)
+        monkeypatch.setattr(srv._get_store(), "put_case_once", boom)
         r = await client.post(
             "/cases",
             json={

@@ -63,6 +63,8 @@ from nthlayer_core.store import (
     OUTCOME_DUPLICATE,
     OUTCOME_NOT_FOUND,
     OUTCOME_NOT_OPEN,
+    PUT_DUPLICATE,
+    RecordConflict,
     ChangeConflict,
     InvalidComponentState,
     Store,
@@ -298,6 +300,13 @@ async def whoami(request: Request) -> JSONResponse:
     })
 
 
+def _duplicate_response(record_id: object) -> JSONResponse:
+    """The id is stored with different content: 409 ``duplicate``, the answer
+    it always was, which learn and respond read as already written. An
+    identical repeat is 200 instead [opensrm-rmf9]."""
+    return JSONResponse({"error": "duplicate", "detail": {"id": record_id}}, status_code=409)
+
+
 def _stamped(record: dict, request: Request) -> dict:
     """``record`` with core's ``recorded_by``: the authenticated principal.
 
@@ -389,16 +398,14 @@ async def post_verdict(request: Request) -> JSONResponse:
 
     record = _stamped(record, request)
     try:
-        store = _get_store()
-        vid = store.put_verdict(record)
-        return JSONResponse({"id": vid}, status_code=201)
+        result = _get_store().put_verdict_once(record)
+    except RecordConflict:
+        return _duplicate_response(record["id"])
     except Exception as e:
-        if "UNIQUE constraint" in str(e):
-            return JSONResponse(
-                {"error": "duplicate", "detail": {"id": record.get("id")}},
-                status_code=409,
-            )
         return _store_error_response("post_verdict", e, verdict_id=record.get("id"))
+    if result == PUT_DUPLICATE:
+        return JSONResponse({"id": record["id"], "duplicate": True}, status_code=200)
+    return JSONResponse({"id": record["id"]}, status_code=201)
 
 
 async def get_verdicts(request: Request) -> JSONResponse:
@@ -756,16 +763,14 @@ async def post_assessment(request: Request) -> JSONResponse:
 
     record = _stamped(record, request)
     try:
-        store = _get_store()
-        aid = store.put_assessment(record)
-        return JSONResponse({"id": aid}, status_code=201)
+        result = _get_store().put_assessment_once(record)
+    except RecordConflict:
+        return _duplicate_response(record["id"])
     except Exception as e:
-        if "UNIQUE constraint" in str(e):
-            return JSONResponse(
-                {"error": "duplicate", "detail": {"id": record.get("id")}},
-                status_code=409,
-            )
         return _store_error_response("post_assessment", e, assessment_id=record.get("id"))
+    if result == PUT_DUPLICATE:
+        return JSONResponse({"id": record["id"], "duplicate": True}, status_code=200)
+    return JSONResponse({"id": record["id"]}, status_code=201)
 
 
 async def get_assessments(request: Request) -> JSONResponse:
@@ -985,16 +990,15 @@ async def post_case(request: Request) -> JSONResponse:
         )
 
     try:
-        store = _get_store()
-        cid = store.put_case(body, recorded_by=_principal_name(request))
-        return JSONResponse({"id": cid, "priority": body["priority"]}, status_code=201)
+        result = _get_store().put_case_once(body, recorded_by=_principal_name(request))
+    except RecordConflict:
+        return _duplicate_response(body["id"])
     except Exception as e:
-        if "UNIQUE constraint" in str(e):
-            return JSONResponse(
-                {"error": "duplicate", "detail": {"id": body.get("id")}},
-                status_code=409,
-            )
         return _store_error_response("post_case", e, case_id=body.get("id"))
+    if result == PUT_DUPLICATE:
+        return JSONResponse(
+            {"id": body["id"], "priority": body["priority"], "duplicate": True}, status_code=200)
+    return JSONResponse({"id": body["id"], "priority": body["priority"]}, status_code=201)
 
 
 async def get_cases(request: Request) -> JSONResponse:
