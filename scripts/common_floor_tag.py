@@ -6,11 +6,17 @@ repo raises its floor. Decision:
 nthlayer/docs/superpowers/decisions/dependency-pinning-and-release-cadence.md.
 
 Usage: ``python3 scripts/common_floor_tag.py [pyproject.toml]`` prints
-``v6.3.0`` and exits 0. It exits 2, with the reason on stderr, unless there is
-exactly one ``>=X.Y.Z`` floor and no other clause excludes it (a ``>``, ``==``,
-``~=`` or ``===`` beside it, an upper bound at or below it, a ``!=`` naming it)
-or cannot be compared with it. Standard library only: CI
-runs it on the runner's own python3, before uv has installed anything.
+``v6.3.0`` and exits 0. It exits 2, with the reason on stderr, when:
+
+- nthlayer-common is not declared exactly once;
+- there is not exactly one ``>=`` floor, or the floor is not a plain X.Y.Z;
+- another clause excludes the floor: an upper bound at or below it, or a
+  ``!=`` naming it;
+- another clause cannot be read beside a floor: ``>``, ``==``, ``===``,
+  ``~=``, a wildcard, a pre-release, or more than three version parts.
+
+Standard library only: CI runs it on the runner's own python3, before uv has
+installed anything.
 """
 from __future__ import annotations
 
@@ -26,7 +32,7 @@ _NAME_ENDS = frozenset("[<>=!~;@ (")
 
 
 class FloorError(ValueError):
-    """The declaration has no single ``>=X.Y.Z`` floor."""
+    """The declaration does not name one floor that CI can check out."""
 
 
 def _canonical(name: str) -> str:
@@ -56,7 +62,8 @@ def _specifiers(rest: str) -> list[str]:
     return [clause.strip() for clause in rest.split(",") if clause.strip()]
 
 
-def _release(text: str) -> str:
+def _check_release(text: str) -> str:
+    """Return ``text`` unchanged if it is a plain X.Y.Z release, else refuse."""
     parts = text.split(".")
     if len(parts) != 3 or not all(part.isdigit() for part in parts):
         raise FloorError(f"floor {text!r} is not a plain X.Y.Z release")
@@ -84,6 +91,10 @@ def _excludes(clause: str, floor: tuple[int, ...]) -> bool:
     raise FloorError(f"{clause!r} is not a >= floor or an upper bound")
 
 
+def _is_floor(clause: str) -> bool:
+    return clause.startswith(">=") and not clause.startswith(">==")
+
+
 def floor_tag(dependencies: list[str]) -> str:
     """The ``v<floor>`` tag of nthlayer-common in ``dependencies``.
 
@@ -98,14 +109,14 @@ def floor_tag(dependencies: list[str]) -> str:
         raise FloorError(f"{PACKAGE} is declared {len(matches)} times, not once")
     clauses = _specifiers(matches[0])
     floors = [
-        _release(clause[2:].strip()) for clause in clauses
-        if clause.startswith(">=") and not clause.startswith(">==")
+        _check_release(clause[2:].strip()) for clause in clauses
+        if _is_floor(clause)
     ]
     if len(floors) != 1:
         raise FloorError(f"{PACKAGE} has {len(floors)} >= floors, not one")
     floor = _numeric(floors[0], floors[0])
     for clause in clauses:
-        if clause.startswith(">=") and not clause.startswith(">=="):
+        if _is_floor(clause):
             continue
         if _excludes(clause, floor):
             raise FloorError(f"{clause!r} excludes the floor {floors[0]}")

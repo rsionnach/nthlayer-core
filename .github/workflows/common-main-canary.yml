@@ -24,6 +24,10 @@ permissions:
 jobs:
   canary:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - name: Checkout nthlayer-core
         uses: actions/checkout@v7
@@ -41,11 +45,11 @@ jobs:
         uses: astral-sh/setup-uv@v7
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
         working-directory: nthlayer-core
-        run: uv sync --extra dev --python 3.12
+        run: uv sync --extra dev --python ${{ matrix.python-version }}
 
       - name: Run tests against common main
         working-directory: nthlayer-core

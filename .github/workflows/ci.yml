@@ -46,7 +46,8 @@ jobs:
       # common release changes nothing here until the floor moves; the
       # common-main canary tests main [opensrm-nzs2.2; nthlayer
       # docs/superpowers/decisions/dependency-pinning-and-release-cadence.md].
-      # An assignment, so a refused floor fails the step under bash -e.
+      # Assigned first, so a refused floor fails the step under bash -e;
+      # `echo "ref=$(...)"` would swallow the exit code and check out main.
       - name: Read the nthlayer-common floor
         id: floor
         run: |
@@ -89,7 +90,8 @@ jobs:
       # common release changes nothing here until the floor moves; the
       # common-main canary tests main [opensrm-nzs2.2; nthlayer
       # docs/superpowers/decisions/dependency-pinning-and-release-cadence.md].
-      # An assignment, so a refused floor fails the step under bash -e.
+      # Assigned first, so a refused floor fails the step under bash -e;
+      # `echo "ref=$(...)"` would swallow the exit code and check out main.
       - name: Read the nthlayer-common floor
         id: floor
         run: |
