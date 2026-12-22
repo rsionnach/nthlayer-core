@@ -6,6 +6,20 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.1.1](https://github.com/rsionnach/nthlayer-core/compare/v5.1.0...v5.1.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* compare stored times as instants, schema 1.9.0 · opensrm-urxy ([bfe3a8d](https://github.com/rsionnach/nthlayer-core/commit/bfe3a8dd087bd251e94d9b7ebfd233d9d19e261b))
+* refuse an outcome unless pending in effect · opensrm-c4f3 ([719ed92](https://github.com/rsionnach/nthlayer-core/commit/719ed929fe455da7cecb1b2f8100b6007951d015))
+* retry the WAL switch while the database is locked · opensrm-gbuc ([a0d5a95](https://github.com/rsionnach/nthlayer-core/commit/a0d5a95586528ba488e303c33e6e3f63aa0ae1da))
+
+
+### Documentation
+
+* advisory fold-ins for the store fixes · opensrm-brkd ([c8abd6e](https://github.com/rsionnach/nthlayer-core/commit/c8abd6e9ebf413382ee0fac72e7d67be3960c478))
+
 ## [5.1.0](https://github.com/rsionnach/nthlayer-core/compare/v5.0.0...v5.1.0) (2026-12-22)
 
 
