@@ -258,7 +258,8 @@ assessments, changes and change freezes carry core's `recorded_by` inside
 by `_migrate` with nothing to backfill (NULL: written before 1.8.0, or by a
 `Store` caller that named no principal): `cases.recorded_by` (create),
 `cases.lease_recorded_by` (who took the current lease, cleared with
-`lease_holder` on release, resolve and expiry), `cases.resolution_recorded_by`,
+`lease_holder` on release and resolve, and served as null once the lease has
+expired), `cases.resolution_recorded_by`,
 `change_freezes.lifted_recorded_by` (beside the body's `lifted_by`),
 `heartbeats.recorded_by`, `suppressions.recorded_by` and
 `component_state.recorded_by`. The last is a column and never part of the

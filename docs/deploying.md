@@ -239,10 +239,10 @@ core after editing it.
 - A verdict of type `approval` (an operator approving a remediation) is
   stored only from a principal with the `operator` role; from any other it
   is `403` with `detail.required_roles: ["operator"]` and nothing is
-  stored. Give respond's workers token `writer`, never `operator`, so
-  workers cannot approve what they proposed. **Upgrading from 5.0.0:** a
-  Bench token that holds only `writer` could approve there and is refused
-  now, so give every Bench token `operator` before upgrading.
+  stored. Give the workers token (which respond uses) only `writer`, never
+  `operator`, so workers cannot approve what they proposed. **Upgrading
+  from 5.0.0:** a Bench token that holds only `writer` could approve there
+  and is refused now, so give every Bench token `operator` before upgrading.
 - `GET /whoami` returns the caller's `principal`, `roles` and the `auth`
   mode: `token`, `open` or `insecure-no-auth`.
 - Core stamps the caller's principal as `recorded_by` on every verdict
