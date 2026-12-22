@@ -300,6 +300,23 @@ async def whoami(request: Request) -> JSONResponse:
     })
 
 
+# What reads count as an outcome or reversal child (Store._with_derived): a
+# relation of these kinds, or a legacy row of this type [opensrm-bjlu].
+_CHILD_RELATION_KINDS = frozenset({"outcome_of", "reverses"})
+_CHILD_TYPE = "outcome_resolution"
+
+
+def _child_field(record: dict) -> str | None:
+    """The field that makes ``record`` an outcome or reversal child, or None.
+    Its relations have already been checked as a list of Relation entries."""
+    if record.get("type") == _CHILD_TYPE:
+        return "type"
+    for entry in record.get("relations") or []:
+        if entry.get("kind") in _CHILD_RELATION_KINDS:
+            return "relations"
+    return None
+
+
 def _duplicate_response(record_id: object) -> JSONResponse:
     """The id is stored with different content: 409 ``duplicate``, the answer
     it always was, which learn and respond read as already written. An
@@ -391,6 +408,27 @@ async def post_verdict(request: Request) -> JSONResponse:
             {
                 "error": "verdict_invalid",
                 "detail": {"fields": ["relations"], "message": str(e)},
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
+
+    # [opensrm-bjlu] Reads take an outcome child's outcome as the one in
+    # effect, and a reverses child as a reversal, so a child stored here
+    # would skip the checks /outcome and /override make in their write
+    # transaction (CLAUDE.md rules 2 and 3). Refused: those routes write
+    # every such child.
+    field = _child_field(record)
+    if field is not None:
+        logger.info("verdict_child_refused", verdict_id=record.get("id"), field=field)
+        return JSONResponse(
+            {
+                "error": "verdict_invalid",
+                "detail": {
+                    "fields": [field],
+                    "message": "outcome and reversal children are written by "
+                               "POST /verdicts/{id}/outcome and /override",
+                },
                 "envelope_version": envelope_version,
             },
             status_code=422,
