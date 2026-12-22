@@ -6,6 +6,24 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.2.0](https://github.com/rsionnach/nthlayer-core/compare/v5.1.1...v5.2.0) (2026-12-22)
+
+
+### Features
+
+* answer a repeated identical put 200 duplicate · opensrm-rmf9 ([0259aea](https://github.com/rsionnach/nthlayer-core/commit/0259aea76dcd3cd02d4644af2113aa199e1f8c6d))
+
+
+### Bug Fixes
+
+* log a reused id's 409 as record_conflict · opensrm-gidb ([28e40be](https://github.com/rsionnach/nthlayer-core/commit/28e40bea15fe46ec3ed7350fb6001b75adcf7d27))
+* refuse outcome and reversal children on POST /verdicts · opensrm-bjlu ([f60abd9](https://github.com/rsionnach/nthlayer-core/commit/f60abd9c154ec9bffd792731395b6c6d89993910))
+
+
+### Documentation
+
+* write-path intake in OpenAPI and the docs · opensrm-gidb ([60633d9](https://github.com/rsionnach/nthlayer-core/commit/60633d9944115170a3b51abc2532357d9e5a3335))
+
 ## [5.1.1](https://github.com/rsionnach/nthlayer-core/compare/v5.1.0...v5.1.1) (2026-12-22)
 
 
