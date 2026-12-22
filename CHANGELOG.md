@@ -6,6 +6,29 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.0.0](https://github.com/rsionnach/nthlayer-core/compare/v4.6.1...v5.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* `nthlayer-core serve` binds 127.0.0.1 by default, and a non-loopback bind (the container image's `--host 0.0.0.0` included) now refuses to start, exit 2, unless NTHLAYER_CORE_TOKENS_FILE names a tokens file or `--insecure-no-auth` is passed. With a tokens file every route but /health needs `Authorization: Bearer <token>`. To upgrade a deployment, write a tokens file and mount it (docs/deploying.md, "Authentication"), or pass --insecure-no-auth to keep the old open behaviour on a trusted network.
+
+### Features
+
+* bearer-token principals, roles and recorded_by · opensrm-xgm4 ([624e8ec](https://github.com/rsionnach/nthlayer-core/commit/624e8ec6dbbcf510397782a2c92c77243d4337ce))
+* core needs a token to serve off loopback · opensrm-xgm4 ([f215e8e](https://github.com/rsionnach/nthlayer-core/commit/f215e8e3979d42c239e9b124a29b3a5002c01c48))
+
+
+### Code Refactoring
+
+* fold advisory notes into auth · opensrm-xgm4 ([fba5ef0](https://github.com/rsionnach/nthlayer-core/commit/fba5ef05104334b4959e7dd396fec6a2c5961044))
+* one helper for the tokens-file path · opensrm-xgm4 ([a7ee3cd](https://github.com/rsionnach/nthlayer-core/commit/a7ee3cd1a3f3d0934a2cd6101a41ac2d4b77d30a))
+
+
+### Documentation
+
+* full container args for --insecure-no-auth · opensrm-xgm4 ([9bd9cf9](https://github.com/rsionnach/nthlayer-core/commit/9bd9cf927d8608c7fd5edc74218bb7e42957b3ba))
+
 ## [4.6.1](https://github.com/rsionnach/nthlayer-core/compare/v4.6.0...v4.6.1) (2026-12-20)
 
 
