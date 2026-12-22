@@ -346,7 +346,6 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 """
 
 
-
 # How long Store waits for the WAL switch when other connections hold the
 # database, and how often it tries [opensrm-gbuc].
 WAL_SWITCH_DEADLINE_SECONDS = 5.0
@@ -374,6 +373,7 @@ def _switch_to_wal(conn: sqlite3.Connection) -> None:
             if "locked" not in str(error) or time.monotonic() >= deadline:
                 raise
         time.sleep(WAL_SWITCH_RETRY_SECONDS)
+
 
 class Store(VerdictStore):
     """Unified SQLite store for the core process.
@@ -994,9 +994,11 @@ class Store(VerdictStore):
         - OUTCOME_DUPLICATE: a verdict already has ``child_id`` (a repeated
           POST; before this check existed it was the only refusal, and its
           409 is what learn and respond read as "already written").
-        - OUTCOME_NOT_OPEN: the outcome in effect (the derived read; none
-          reads pending) is not in OPEN_FOR_OUTCOME, so an outcome cannot
-          replace an override or another outcome as the one in effect.
+        - OUTCOME_NOT_OPEN: the outcome in effect (read through its
+          outcome children; a verdict with no ``outcome`` reads pending, as
+          common's from_dict does) is not in OPEN_FOR_OUTCOME, so an
+          outcome cannot replace an override or another outcome as the one
+          in effect.
         - Otherwise ``build_child`` is called with the derived read of the
           verdict and its result inserted: OUTCOME_RECORDED.
         """

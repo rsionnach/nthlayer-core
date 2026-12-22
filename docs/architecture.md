@@ -382,6 +382,12 @@ Core-specific methods (not on the VerdictStore ABC):
   `OVERRIDE_NOT_OPEN` / `OVERRIDE_NOT_FOUND` [opensrm-9pz6] — the check
   and the insert of `/override`, in one `BEGIN IMMEDIATE` transaction
   (see the override child above). `build_child` gets the derived read.
+- `record_outcome(verdict_id, child_id, build_child)` → one of
+  `OUTCOME_RECORDED` / `OUTCOME_DUPLICATE` / `OUTCOME_NOT_OPEN` /
+  `OUTCOME_NOT_FOUND` [opensrm-c4f3] — the check and the insert of
+  `/outcome`, in one `BEGIN IMMEDIATE` transaction: a taken `child_id` is
+  duplicate before the outcome in effect is checked, and only `pending`
+  (`OPEN_FOR_OUTCOME`) is open. `build_child` gets the derived read.
 - `put_assessment` / `get_assessment` / `query_assessments`.
 - `put_change(change)` → `"created" | "duplicate"`, raises `ChangeConflict`
   (check and insert in one `BEGIN IMMEDIATE`); `query_changes(*, services,
