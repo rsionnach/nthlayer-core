@@ -1,0 +1,54 @@
+# Canary: core against nthlayer-common's main [opensrm-nzs2.2].
+#
+# Required CI (ci.yml) tests the common tag core's floor declares, so a common
+# release never turns core red. This job keeps the early warning that the old
+# floating checkout gave: it runs the suite against common main, so a seam
+# break shows up before core raises its floor onto it. It is not a required
+# check and never runs on a pull request; a red run means file a bead or raise
+# the floor. Decision: nthlayer
+# docs/superpowers/decisions/dependency-pinning-and-release-cadence.md.
+#
+# The one test deselected is the floor-equality guard: against main it fails
+# by design whenever common has released past the floor. Every other test,
+# the declared-range guard included, is the signal.
+name: common-main canary
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout nthlayer-core
+        uses: actions/checkout@v7
+        with:
+          path: nthlayer-core
+
+      - name: Checkout nthlayer-common (sibling, main)
+        uses: actions/checkout@v7
+        with:
+          repository: rsionnach/nthlayer-common
+          path: nthlayer-common
+          ref: main
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        working-directory: nthlayer-core
+        run: uv sync --extra dev --python 3.12
+
+      - name: Run tests against common main
+        working-directory: nthlayer-core
+        run: >-
+          uv run pytest tests/ --tb=short
+          --deselect tests/test_dependency_declarations.py::test_declared_floor_is_the_version_under_test

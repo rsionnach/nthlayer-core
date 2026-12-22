@@ -427,6 +427,12 @@ Core-specific methods (not on the VerdictStore ABC):
 
 ## Test suite
 
+- `test_common_floor_tag.py` (opensrm-nzs2.2) — `scripts/common_floor_tag.py`
+  against `packaging`'s own parse of the real `pyproject.toml` and of PEP 508
+  shapes (extras, markers, clause order), its refusals (no floor, two, `>`,
+  `==`, `~=`, a pre-release), and the workflows: both `ci.yml` jobs check
+  common out at the floor step's tag, and the canary runs only on schedule and
+  dispatch, against `main`, deselecting only the floor-equality guard.
 - `test_dependency_declarations.py` (opensrm-p3bm) — reads
   `pyproject.toml`. Discovers ecosystem siblings by name rather than from a
   hand-kept list, and asserts: no duplicate declarations, the range admits
@@ -562,6 +568,15 @@ without a ceiling.
 
 CLAUDE.md hard rule 10 states the resulting invariant. The two guards that
 enforce it are listed under Test suite below.
+
+CI tests the floor itself: `ci.yml` checks nthlayer-common out at the tag
+`v<floor>` (`scripts/common_floor_tag.py`), not at common's `main`. Before
+that, every common release turned this repo's `main` red until the floor was
+raised, whether or not anything had changed for core (ten common releases in
+two days in December 2026). Now the floor moves when core needs a newer
+common, and `common-main-canary.yml` runs the suite against common `main`
+daily so a coming break shows early (opensrm-nzs2.2; the front door's
+`docs/superpowers/decisions/dependency-pinning-and-release-cadence.md`).
 
 The same two guards are copied verbatim into `nthlayer-bench` and
 `nthlayer-override-adapter`, which had the identical defect. That duplication
