@@ -18,8 +18,10 @@ PATHS: dict[str, dict] = {
                 "v1.0 envelope (auto-detected via top-level ``specversion``) or "
                 "a raw assessment dict. Returns 400 ``envelope_invalid`` when "
                 "the envelope cannot be unwrapped, 422 ``assessment_invalid`` "
-                "when the inner record is missing required fields, and 409 "
-                "``duplicate`` when the assessment id already exists."
+                "when the inner record is missing required fields. A repeat of a "
+                "stored id with the same content (``recorded_by`` aside) "
+                "returns 200 ``duplicate: true``; the same id with different "
+                "content returns 409 ``duplicate`` (opensrm-rmf9)."
             ),
             "operationId": "postAssessment",
             "tags": ["assessments"],
@@ -48,6 +50,24 @@ PATHS: dict[str, dict] = {
                 },
             },
             "responses": {
+                "200": {
+                    "description": (
+                        "Assessment already stored with this content: "
+                        "nothing written (opensrm-rmf9)."
+                    ),
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["id", "duplicate"],
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "duplicate": {"type": "boolean", "const": True},
+                                },
+                            },
+                        },
+                    },
+                },
                 "201": {
                     "description": "Assessment created.",
                     "content": {
@@ -176,8 +196,11 @@ PATHS: dict[str, dict] = {
                 "``underlying_verdict``. When ``priority`` is not supplied it is "
                 "derived from ``blast_radius`` and ``has_active_incident`` "
                 "(production+incident=P0, production=P1, staging+incident=P1, "
-                "staging=P2, anything else=P3). Returns 409 ``duplicate`` when "
-                "the case id already exists."
+                "staging=P2, anything else=P3). A repeat of a stored id whose "
+                "creation fields (kind, priority, created_at as an instant, "
+                "underlying_verdict, service, briefing) match returns 200 "
+                "``duplicate: true``, whatever the case's state since; other "
+                "fields return 409 ``duplicate`` (opensrm-rmf9)."
             ),
             "operationId": "postCase",
             "tags": ["cases"],
@@ -190,6 +213,28 @@ PATHS: dict[str, dict] = {
                 },
             },
             "responses": {
+                "200": {
+                    "description": (
+                        "Case already created with these fields: nothing "
+                        "written (opensrm-rmf9)."
+                    ),
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["id", "priority", "duplicate"],
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "priority": {
+                                        "type": "string",
+                                        "enum": ["P0", "P1", "P2", "P3"],
+                                    },
+                                    "duplicate": {"type": "boolean", "const": True},
+                                },
+                            },
+                        },
+                    },
+                },
                 "201": {
                     "description": "Case created. Response echoes id and final priority.",
                     "content": {
@@ -209,7 +254,10 @@ PATHS: dict[str, dict] = {
                     },
                 },
                 "409": {
-                    "description": "A case with this id already exists.",
+                    "description": (
+                        "A case with this id already exists with different "
+                        "creation fields."
+                    ),
                     "content": {
                         "application/json": {
                             "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},

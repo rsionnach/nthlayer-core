@@ -39,8 +39,13 @@ PATHS: dict[str, dict] = {
                 "and 422 ``verdict_invalid`` if the inner record fails "
                 "required-field validation or carries a ``relations`` value "
                 "that is not a list of ``{kind, id, target_kind}`` entries "
-                "nthlayer-common's Relation accepts. Duplicate ids return 409 "
-                "``duplicate``. A verdict of type ``approval`` needs the "
+                "nthlayer-common's Relation accepts, or that is an outcome or "
+                "reversal child (an ``outcome_of`` or ``reverses`` relation, or "
+                "type ``outcome_resolution``: those are written by the /outcome "
+                "and /override routes, opensrm-bjlu). A repeat of a stored id "
+                "with the same content (``recorded_by`` aside) returns 200 "
+                "``duplicate: true`` and writes nothing; the same id with "
+                "different content returns 409 ``duplicate`` (opensrm-rmf9). A verdict of type ``approval`` needs the "
                 "``operator`` role (403 otherwise). Verdicts are write-once; subsequent "
                 "resolution must use POST /verdicts/{id}/outcome or "
                 "POST /verdicts/{id}/override."
@@ -70,6 +75,24 @@ PATHS: dict[str, dict] = {
                 },
             },
             "responses": {
+                "200": {
+                    "description": (
+                        "Verdict already stored with this content: nothing "
+                        "written (opensrm-rmf9)."
+                    ),
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["id", "duplicate"],
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "duplicate": {"type": "boolean", "const": True},
+                                },
+                            },
+                        },
+                    },
+                },
                 "201": {
                     "description": "Verdict created.",
                     "content": {
@@ -115,7 +138,10 @@ PATHS: dict[str, dict] = {
                     },
                 },
                 "409": {
-                    "description": "``duplicate`` — verdict id already in the store.",
+                    "description": (
+                        "``duplicate`` — verdict id already in the store with "
+                        "different content."
+                    ),
                     "content": {
                         "application/json": {
                             "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
@@ -128,7 +154,9 @@ PATHS: dict[str, dict] = {
                         "``verdict_invalid`` (inner record missing required "
                         "fields: id, type, created_at; or a malformed "
                         "``relations``, reported as ``fields: [relations]`` "
-                        "with a ``message``). The envelope path "
+                        "with a ``message``; or an outcome or reversal child, "
+                        "reported as ``fields: [relations]`` or ``[type]``, "
+                        "opensrm-bjlu). The envelope path "
                         "carries an ``envelope_version`` field on the error "
                         "body to let callers distinguish raw vs unwrapped."
                     ),

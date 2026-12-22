@@ -106,7 +106,7 @@
     "/verdicts": {
       "post": {
         "summary": "Create a verdict",
-        "description": "Creates a new immutable verdict. The request body is either a raw verdict dict OR a CloudEvents v1.0 envelope (auto-detected by the presence of a top-level ``specversion`` field); envelopes are unwrapped before validation. Returns 422 ``invalid_json`` for malformed JSON, 400 ``envelope_invalid`` if an envelope cannot be unwrapped, and 422 ``verdict_invalid`` if the inner record fails required-field validation or carries a ``relations`` value that is not a list of ``{kind, id, target_kind}`` entries nthlayer-common's Relation accepts. Duplicate ids return 409 ``duplicate``. A verdict of type ``approval`` needs the ``operator`` role (403 otherwise). Verdicts are write-once; subsequent resolution must use POST /verdicts/{id}/outcome or POST /verdicts/{id}/override.",
+        "description": "Creates a new immutable verdict. The request body is either a raw verdict dict OR a CloudEvents v1.0 envelope (auto-detected by the presence of a top-level ``specversion`` field); envelopes are unwrapped before validation. Returns 422 ``invalid_json`` for malformed JSON, 400 ``envelope_invalid`` if an envelope cannot be unwrapped, and 422 ``verdict_invalid`` if the inner record fails required-field validation or carries a ``relations`` value that is not a list of ``{kind, id, target_kind}`` entries nthlayer-common's Relation accepts, or that is an outcome or reversal child (an ``outcome_of`` or ``reverses`` relation, or type ``outcome_resolution``: those are written by the /outcome and /override routes, opensrm-bjlu). A repeat of a stored id with the same content (``recorded_by`` aside) returns 200 ``duplicate: true`` and writes nothing; the same id with different content returns 409 ``duplicate`` (opensrm-rmf9). A verdict of type ``approval`` needs the ``operator`` role (403 otherwise). Verdicts are write-once; subsequent resolution must use POST /verdicts/{id}/outcome or POST /verdicts/{id}/override.",
         "operationId": "postVerdict",
         "tags": [
           "verdicts"
@@ -130,6 +130,29 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Verdict already stored with this content: nothing written (opensrm-rmf9).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "duplicate": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
           "201": {
             "description": "Verdict created.",
             "content": {
@@ -181,7 +204,7 @@
             }
           },
           "409": {
-            "description": "``duplicate`` \u2014 verdict id already in the store.",
+            "description": "``duplicate`` \u2014 verdict id already in the store with different content.",
             "content": {
               "application/json": {
                 "schema": {
@@ -191,7 +214,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` (malformed body / non-object) or ``verdict_invalid`` (inner record missing required fields: id, type, created_at; or a malformed ``relations``, reported as ``fields: [relations]`` with a ``message``). The envelope path carries an ``envelope_version`` field on the error body to let callers distinguish raw vs unwrapped.",
+            "description": "``invalid_json`` (malformed body / non-object) or ``verdict_invalid`` (inner record missing required fields: id, type, created_at; or a malformed ``relations``, reported as ``fields: [relations]`` with a ``message``; or an outcome or reversal child, reported as ``fields: [relations]`` or ``[type]``, opensrm-bjlu). The envelope path carries an ``envelope_version`` field on the error body to let callers distinguish raw vs unwrapped.",
             "content": {
               "application/json": {
                 "schema": {
@@ -818,7 +841,7 @@
     "/assessments": {
       "post": {
         "summary": "Create an assessment",
-        "description": "Persists an assessment record produced by a worker module (e.g. slo_status, drift_signal). Accepts either a CloudEvents v1.0 envelope (auto-detected via top-level ``specversion``) or a raw assessment dict. Returns 400 ``envelope_invalid`` when the envelope cannot be unwrapped, 422 ``assessment_invalid`` when the inner record is missing required fields, and 409 ``duplicate`` when the assessment id already exists.",
+        "description": "Persists an assessment record produced by a worker module (e.g. slo_status, drift_signal). Accepts either a CloudEvents v1.0 envelope (auto-detected via top-level ``specversion``) or a raw assessment dict. Returns 400 ``envelope_invalid`` when the envelope cannot be unwrapped, 422 ``assessment_invalid`` when the inner record is missing required fields. A repeat of a stored id with the same content (``recorded_by`` aside) returns 200 ``duplicate: true``; the same id with different content returns 409 ``duplicate`` (opensrm-rmf9).",
         "operationId": "postAssessment",
         "tags": [
           "assessments"
@@ -842,6 +865,29 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Assessment already stored with this content: nothing written (opensrm-rmf9).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "duplicate": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
           "201": {
             "description": "Assessment created.",
             "content": {
@@ -993,7 +1039,7 @@
     "/cases": {
       "post": {
         "summary": "Create a case",
-        "description": "Creates a new operator-facing case from an underlying verdict. Requires ``id``, ``kind``, ``created_at``, and ``underlying_verdict``. When ``priority`` is not supplied it is derived from ``blast_radius`` and ``has_active_incident`` (production+incident=P0, production=P1, staging+incident=P1, staging=P2, anything else=P3). Returns 409 ``duplicate`` when the case id already exists.",
+        "description": "Creates a new operator-facing case from an underlying verdict. Requires ``id``, ``kind``, ``created_at``, and ``underlying_verdict``. When ``priority`` is not supplied it is derived from ``blast_radius`` and ``has_active_incident`` (production+incident=P0, production=P1, staging+incident=P1, staging=P2, anything else=P3). A repeat of a stored id whose creation fields (kind, priority, created_at as an instant, underlying_verdict, service, briefing) match returns 200 ``duplicate: true``, whatever the case's state since; other fields return 409 ``duplicate`` (opensrm-rmf9).",
         "operationId": "postCase",
         "tags": [
           "cases"
@@ -1009,6 +1055,39 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Case already created with these fields: nothing written (opensrm-rmf9).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "priority",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "priority": {
+                      "type": "string",
+                      "enum": [
+                        "P0",
+                        "P1",
+                        "P2",
+                        "P3"
+                      ]
+                    },
+                    "duplicate": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  }
+                }
+              }
+            }
+          },
           "201": {
             "description": "Case created. Response echoes id and final priority.",
             "content": {
@@ -1038,7 +1117,7 @@
             }
           },
           "409": {
-            "description": "A case with this id already exists.",
+            "description": "A case with this id already exists with different creation fields.",
             "content": {
               "application/json": {
                 "schema": {

@@ -59,6 +59,17 @@ contract, or violate the "core is the only writer" invariant.
      `outcome_of`/`reverses`); no migration. `Store.get` stays RAW: it is
      the VerdictStore round-trip of what was written under an id; no write
      path decides on it. Do not persist derived state.
+   - **Children come only through those two routes** [opensrm-bjlu]. `POST
+     /verdicts` refuses 422 `verdict_invalid` a record that reads would
+     count as an outcome or reversal child (an `outcome_of` or `reverses`
+     relation, or type `outcome_resolution`), so nothing skips their
+     transaction's check.
+   - **A repeated id with the same content is 200 `duplicate: true`**
+     [opensrm-rmf9]: `Store.put_verdict_once` and its assessment and case
+     twins decide in one write transaction, core's `recorded_by` aside (a
+     case compares its creation fields, not its lifecycle). Different
+     content stays 409 `duplicate`, which learn and respond read as already
+     written.
    - Do not add an in-place path. Do not add `PUT/PATCH /verdicts/{id}`.
 
 3. **One override wins, decided on the derived read in one transaction.**
