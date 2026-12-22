@@ -328,6 +328,7 @@ async def openapi_json(request: Request) -> JSONResponse:
 # The verdict type of an approval record (D2 rule 1, opensrm-mleh).
 APPROVAL_TYPE = "approval"
 
+
 async def post_verdict(request: Request) -> JSONResponse:
     """Create a verdict. Immutable after creation.
 

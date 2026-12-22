@@ -241,9 +241,10 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 );
 
 -- Component state (persistent across restarts). `state` is the whole body
--- a component PUT, as JSON; `recorded_by` (who PUT it) stays out of it, since
--- the body is handed back to the component as sent. The three columns before it are what core
+-- a component PUT, as JSON. The three columns before `state` are what core
 -- stored up to 4.0.x: read for rows not written since, never written now.
+-- `recorded_by` (who PUT it) is kept out of `state`, since the body is handed
+-- back to the component as sent.
 CREATE TABLE IF NOT EXISTS component_state (
     component TEXT PRIMARY KEY,
     last_cursor TEXT,
