@@ -106,7 +106,7 @@
     "/verdicts": {
       "post": {
         "summary": "Create a verdict",
-        "description": "Creates a new immutable verdict. The request body is either a raw verdict dict OR a CloudEvents v1.0 envelope (auto-detected by the presence of a top-level ``specversion`` field); envelopes are unwrapped before validation. Returns 422 ``invalid_json`` for malformed JSON, 400 ``envelope_invalid`` if an envelope cannot be unwrapped, and 422 ``verdict_invalid`` if the inner record fails required-field validation or carries a ``relations`` value that is not a list of ``{kind, id, target_kind}`` entries nthlayer-common's Relation accepts. Duplicate ids return 409 ``duplicate``. Verdicts are write-once; subsequent resolution must use POST /verdicts/{id}/outcome or POST /verdicts/{id}/override.",
+        "description": "Creates a new immutable verdict. The request body is either a raw verdict dict OR a CloudEvents v1.0 envelope (auto-detected by the presence of a top-level ``specversion`` field); envelopes are unwrapped before validation. Returns 422 ``invalid_json`` for malformed JSON, 400 ``envelope_invalid`` if an envelope cannot be unwrapped, and 422 ``verdict_invalid`` if the inner record fails required-field validation or carries a ``relations`` value that is not a list of ``{kind, id, target_kind}`` entries nthlayer-common's Relation accepts. Duplicate ids return 409 ``duplicate``. A verdict of type ``approval`` needs the ``operator`` role (403 otherwise). Verdicts are write-once; subsequent resolution must use POST /verdicts/{id}/outcome or POST /verdicts/{id}/override.",
         "operationId": "postVerdict",
         "tags": [
           "verdicts"
@@ -158,6 +158,28 @@
               }
             }
           },
+          "403": {
+            "description": "``forbidden`` \u2014 the token's roles do not allow a write, or the record's ``type`` is ``approval`` and the caller lacks the ``operator`` role (D2 rule 1, opensrm-mleh). The role is checked before the id, so a refused approval never answers 409.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "examples": {
+                  "approval_needs_operator": {
+                    "value": {
+                      "error": "forbidden",
+                      "detail": {
+                        "required_roles": [
+                          "operator"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
           "409": {
             "description": "``duplicate`` \u2014 verdict id already in the store.",
             "content": {
@@ -190,9 +212,6 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         }
       },
@@ -2965,6 +2984,27 @@
             "type": "string",
             "description": "Verdict id bound when the case was resolved (resolved state only)."
           },
+          "recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Principal core authenticated for POST /cases (opensrm-gzbq); null for a case created before schema 1.8.0. Set by core; a value in the body is ignored."
+          },
+          "lease_recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Principal core authenticated for the PUT that took the current lease (opensrm-gzbq), beside the ``lease_holder`` the body named; null when there is no lease or it was taken before schema 1.8.0. Set by core."
+          },
+          "resolution_recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Principal core authenticated for the PUT that resolved the case (opensrm-gzbq); null while unresolved or for a case resolved before schema 1.8.0. Set by core."
+          },
           "lease": {
             "oneOf": [
               {
@@ -3201,6 +3241,13 @@
           "age_seconds": {
             "type": "number",
             "description": "Seconds since ``last_seen``, rounded to one decimal."
+          },
+          "recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Principal core authenticated for the latest heartbeat (opensrm-gzbq); null for one stored before schema 1.8.0."
           }
         },
         "additionalProperties": true
@@ -3723,6 +3770,13 @@
           "suppressed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "recorded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Principal core authenticated for the POST (opensrm-gzbq); null for a row stored before schema 1.8.0."
           }
         },
         "additionalProperties": true

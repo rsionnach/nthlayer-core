@@ -45,7 +45,9 @@ from nthlayer_common.verdicts.models import (
 )
 from nthlayer_common.verdicts.serialise import to_dict
 from nthlayer_core.auth import (
+    APPROVAL_ROLES,
     AuthMiddleware,
+    forbidden_response,
     get_auth,
     log_auth_mode,
     principal_of,
@@ -300,7 +302,14 @@ def _stamped(record: dict, request: Request) -> dict:
     It sits alongside any producer field (``producer``, ``source``,
     ``declared_by``), which stays as sent [D3 decision §1].
     """
-    return {**record, "recorded_by": principal_of(request.scope).name}
+    return {**record, "recorded_by": _principal_name(request)}
+
+
+def _principal_name(request: Request) -> str:
+    """The authenticated principal's name: what core records as
+    ``recorded_by``, in a body or, for rows with none, a column
+    [opensrm-gzbq]."""
+    return principal_of(request.scope).name
 
 
 async def openapi_json(request: Request) -> JSONResponse:
@@ -315,6 +324,10 @@ async def openapi_json(request: Request) -> JSONResponse:
 
 
 # -- Verdicts --
+
+# The verdict type of an approval record (D2 rule 1, opensrm-mleh).
+APPROVAL_TYPE = "approval"
+
 
 async def post_verdict(request: Request) -> JSONResponse:
     """Create a verdict. Immutable after creation.
@@ -343,6 +356,19 @@ async def post_verdict(request: Request) -> JSONResponse:
     )
     if err:
         return err
+
+    # D2 rule 1 [opensrm-mleh]: an approval counts only if an operator wrote
+    # it, so core refuses one from any other role. The record's own ``type``
+    # is what respond matches an approval by (workers respond/approval.py).
+    if record["type"] == APPROVAL_TYPE:
+        principal = principal_of(request.scope)
+        if not principal.roles & APPROVAL_ROLES:
+            logger.info(
+                "core_auth_refused", status=403, method=request.method,
+                path=request.url.path, principal=principal.name,
+                verdict_type=APPROVAL_TYPE,
+            )
+            return forbidden_response(APPROVAL_ROLES)
 
     # [opensrm-gz58] relations are indexed for lineage reads and retention,
     # so one the index cannot hold is refused rather than stored unindexed.
@@ -947,7 +973,7 @@ async def post_case(request: Request) -> JSONResponse:
 
     try:
         store = _get_store()
-        cid = store.put_case(body)
+        cid = store.put_case(body, recorded_by=_principal_name(request))
         return JSONResponse({"id": cid, "priority": body["priority"]}, status_code=201)
     except Exception as e:
         if "UNIQUE constraint" in str(e):
@@ -1028,7 +1054,7 @@ async def put_case_lease(request: Request) -> JSONResponse:
             status_code=404,
         )
 
-    acquired = store.acquire_lease(cid, holder, expires_at)
+    acquired = store.acquire_lease(cid, holder, expires_at, recorded_by=_principal_name(request))
     if acquired:
         return JSONResponse({"leased": True, "holder": holder}, status_code=200)
     return JSONResponse(
@@ -1074,7 +1100,7 @@ async def put_case_resolve(request: Request) -> JSONResponse:
         )
 
     # Atomic resolve with state guard — prevents race condition and double-resolve
-    resolved = store.resolve_case(cid, resolution_id)
+    resolved = store.resolve_case(cid, resolution_id, recorded_by=_principal_name(request))
     if not resolved:
         return JSONResponse(
             {"error": "already_resolved", "detail": {"id": cid, "resolution_id": case.get("resolution_id")}},
@@ -1150,7 +1176,7 @@ async def put_change_freeze_lift(request: Request) -> JSONResponse:
         )
 
     store = _get_store()
-    lifted = store.lift_change_freeze(name, lifted_by)
+    lifted = store.lift_change_freeze(name, lifted_by, recorded_by=_principal_name(request))
     if not lifted:
         return JSONResponse(
             {"error": "not_found", "detail": {"name": name}},
@@ -1176,7 +1202,7 @@ async def post_heartbeat(request: Request) -> JSONResponse:
         )
 
     store = _get_store()
-    store.put_heartbeat(component, instance_id, body.get("state"))
+    store.put_heartbeat(component, instance_id, body.get("state"), recorded_by=_principal_name(request))
     return JSONResponse({"ok": True}, status_code=200)
 
 
@@ -1245,6 +1271,7 @@ async def post_suppression(request: Request) -> JSONResponse:
         suppressed_verdict_id=body["suppressed_verdict_id"],
         related_verdict_id=body.get("related_verdict_id"),
         suppressed_at=body.get("suppressed_at"),
+        recorded_by=_principal_name(request),
     )
     return JSONResponse({"id": row_id}, status_code=201)
 
@@ -1282,7 +1309,7 @@ async def put_component_state(request: Request) -> JSONResponse:
 
     store = _get_store()
     try:
-        stored_bytes = store.put_component_state(component, body)
+        stored_bytes = store.put_component_state(component, body, recorded_by=_principal_name(request))
     except InvalidComponentState as exc:
         if exc.code == "reserved_key":
             return JSONResponse(

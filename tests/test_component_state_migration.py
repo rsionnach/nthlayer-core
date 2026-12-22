@@ -72,8 +72,9 @@ def test_the_fixture_is_a_released_schema(released_db):
 
 def test_opening_adds_the_column_and_keeps_the_old_ones(released_db):
     Store(released_db).close()
+    # recorded_by: schema 1.8.0 (opensrm-gzbq, tests/test_recorded_by_columns.py).
     assert _columns(released_db) == [
-        "component", "last_cursor", "hysteresis_state", "dedup_cache", "state"]
+        "component", "last_cursor", "hysteresis_state", "dedup_cache", "state", "recorded_by"]
 
 
 @pytest.mark.parametrize("component", ["legacy-full", "legacy-cursor-only", "measure"])
@@ -124,7 +125,7 @@ def test_opening_again_changes_nothing(released_db):
     second = Store(released_db)
     try:
         assert _columns(released_db) == [
-            "component", "last_cursor", "hysteresis_state", "dedup_cache", "state"]
+            "component", "last_cursor", "hysteresis_state", "dedup_cache", "state", "recorded_by"]
         assert second.get_component_state("measure") == {"k": [1, 2], "component": "measure"}
         assert second.get_component_state("legacy-full") == _LEGACY_ROWS["legacy-full"]
     finally:
@@ -174,4 +175,4 @@ def test_the_schema_version_moves(released_db):
 def test_a_new_database_has_the_column(tmp_path):
     Store(tmp_path / "new.db").close()
     assert _columns(tmp_path / "new.db") == [
-        "component", "last_cursor", "hysteresis_state", "dedup_cache", "state"]
+        "component", "last_cursor", "hysteresis_state", "dedup_cache", "state", "recorded_by"]

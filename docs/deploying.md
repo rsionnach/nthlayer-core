@@ -230,21 +230,30 @@ core after editing it.
 | Role | May call |
 |---|---|
 | `reader` | GET routes |
-| `writer` | every route (workers, the override adapter) |
-| `operator` | every route (a human at Bench) |
+| `writer` | every route (workers, the override adapter), but may not post an approval |
+| `operator` | every route (a human at Bench), approvals included |
 
 - A missing, malformed or unknown token is `401 {"error": "unauthorized"}`;
   a token whose roles do not allow the method is `403 {"error":
   "forbidden"}`. `GET /health` needs no token.
+- A verdict of type `approval` (an operator approving a remediation) is
+  stored only from a principal with the `operator` role; from any other it
+  is `403` with `detail.required_roles: ["operator"]` and nothing is
+  stored. Give the workers token (which respond uses) only `writer`, never
+  `operator`, so workers cannot approve what they proposed. **Upgrading
+  from 5.0.0:** a Bench token that holds only `writer` could approve there
+  and is refused now, so give every Bench token `operator` before upgrading.
 - `GET /whoami` returns the caller's `principal`, `roles` and the `auth`
   mode: `token`, `open` or `insecure-no-auth`.
 - Core stamps the caller's principal as `recorded_by` on every verdict
   (outcome and override children included), assessment, change and change
   freeze it stores, replacing any `recorded_by` in the body and keeping
-  the body's own producer fields. Writes with no stored body (heartbeats,
-  component state, case leases and resolutions, freeze lifts,
-  suppressions, manifest reloads) are logged as `core_write` with the
-  principal.
+  the body's own producer fields. Rows with no stored body keep it in a
+  column (schema 1.8.0): cases (`recorded_by`, `lease_recorded_by`,
+  `resolution_recorded_by`), heartbeats and suppressions (`recorded_by`,
+  served on their reads), component state and freeze lifts (stored only).
+  Every write in token mode is also logged as `core_write` with the
+  principal and status, manifest reloads and lease releases included.
 
 Which mode core starts in:
 

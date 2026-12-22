@@ -19,8 +19,9 @@ or refuse them, by a rule nobody wrote down.
 
 Roles: ``reader`` may call read methods (GET, HEAD, OPTIONS); ``writer``
 (workers, the adapter) and ``operator`` (a human at Bench) may call every
-route. ``/health`` is open. Operator-only routes are a later bead
-(opensrm-mleh), which is why ``operator`` is distinct from ``writer`` now.
+route. ``/health`` is open. One record is operator-only: a verdict of type
+``approval`` (D2 rule 1, opensrm-mleh; checked in server.post_verdict, which
+is the only place the record's type is known).
 """
 
 from __future__ import annotations
@@ -46,6 +47,9 @@ ROLES: frozenset[str] = frozenset({"reader", "writer", "operator"})
 # Roles that may call a route with a method outside READ_METHODS.
 WRITE_ROLES: frozenset[str] = frozenset({"writer", "operator"})
 READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+# Roles that may write an approval record (D2 rule 1, opensrm-mleh): a writer
+# such as workers may not approve the action it proposed.
+APPROVAL_ROLES: frozenset[str] = frozenset({"operator"})
 # Routes that need no token: liveness probes run without credentials.
 OPEN_PATHS: frozenset[str] = frozenset({"/health"})
 
@@ -291,7 +295,7 @@ def _unauthorized() -> JSONResponse:
     )
 
 
-def _forbidden(needed: frozenset[str]) -> JSONResponse:
+def forbidden_response(needed: frozenset[str]) -> JSONResponse:
     return JSONResponse(
         {"error": "forbidden", "detail": {"required_roles": sorted(needed)}},
         status_code=403,
@@ -303,9 +307,9 @@ class AuthMiddleware:
 
     401 for a missing, malformed or unknown token; 403 when the caller's roles
     do not allow the method. In token mode every non-read request is logged
-    with its principal and status (``core_write``), which is the record of who wrote
-    rows that have no body to stamp ``recorded_by`` on (heartbeats, component
-    state, case leases and resolutions, freeze lifts, suppressions, reloads).
+    with its principal and status (``core_write``). Rows with no body to stamp
+    ``recorded_by`` on keep it in a column instead (opensrm-gzbq); the log is
+    still the only record of a manifest reload or a lease release.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -331,7 +335,7 @@ class AuthMiddleware:
                     "core_auth_refused", status=403, method=method,
                     path=scope["path"], principal=principal.name,
                 )
-                await _forbidden(needed)(scope, receive, send)
+                await forbidden_response(needed)(scope, receive, send)
                 return
         else:
             principal = ANONYMOUS_PRINCIPAL
