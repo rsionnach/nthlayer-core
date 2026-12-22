@@ -429,8 +429,11 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/whoami
 - **Authentication.** The image binds `0.0.0.0`, so it refuses to start
   without a tokens file: mount one and point `NTHLAYER_CORE_TOKENS_FILE`
   at it (`-v ./tokens.json:/etc/nthlayer/tokens.json:ro -e
-  NTHLAYER_CORE_TOKENS_FILE=/etc/nthlayer/tokens.json`), or pass
-  `--insecure-no-auth` after the image name on a network you trust.
+  NTHLAYER_CORE_TOKENS_FILE=/etc/nthlayer/tokens.json`), or, on a network
+  you trust, pass the whole argument list after the image name:
+  `nthlayer-core --insecure-no-auth --host 0.0.0.0 --port 8000`. Arguments
+  after the image name replace the image's `--host 0.0.0.0 --port 8000`,
+  so `--insecure-no-auth` alone would bind loopback inside the container.
 - **Configuration.** No secrets are baked in. Pass `NTHLAYER_MANIFESTS_DIR`
   and the other variables in [Environment variables](#environment-variables)
   with `-e`. To serve on another port, pass the flags after the image name
@@ -438,7 +441,9 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/whoami
   nthlayer-core --host 0.0.0.0 --port 9000`.
 
 `scripts/docker_smoke.sh` builds the image and checks it end to end:
-`/health`, the uid, and a verdict surviving a restart on the same volume.
+`/health`, the uid, the refusal to start without a tokens file (exit 2),
+a 401 without a token, and a verdict, stamped `recorded_by`, surviving a
+restart on the same volume.
 It publishes on `127.0.0.1:18000`; set `SMOKE_PORT` to use another.
 
 ## How-to: hardening for production
