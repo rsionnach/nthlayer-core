@@ -80,12 +80,14 @@ You should see the server come up on port 8000:
 INFO:     Started server process [<pid>]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
-INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
 ```
 
 The server is ready when you see `Application startup complete.`
 
-> The server binds to `0.0.0.0` (all interfaces); `localhost:8000` reaches it.
+> The server binds to `127.0.0.1` (this machine only) and, with no tokens
+> file, admits every caller, as it did before authentication. To serve other
+> machines, see [Authentication](#authentication).
 
 Leave the server running and open a second terminal for the next
 steps.
@@ -152,14 +154,16 @@ API surface via the OpenAPI spec at `GET /openapi.json`.
 ### CLI
 
 ```
-nthlayer-core serve [--host HOST] [--port PORT]   # defaults 0.0.0.0:8000
-nthlayer-core --version                            # also -V
+nthlayer-core serve [--host HOST] [--port PORT] [--insecure-no-auth]   # defaults 127.0.0.1:8000
+nthlayer-core --version                                                # also -V
 ```
 
 The CLI surface is intentionally minimal: one subcommand (`serve`) with
-two flags (`--host`, `--port`) plus a top-level `--version`. The store
-path and manifests directory are configured via environment variables
-rather than flags by design — they are deployment-environment concerns
+three flags (`--host`, `--port`, `--insecure-no-auth`) plus a top-level
+`--version`. `--insecure-no-auth` is described under
+[Authentication](#authentication). The store path, manifests directory and
+tokens file are configured via environment variables rather than flags by
+design — they are deployment-environment concerns
 (filesystem layout, persistent volumes), not per-invocation choices.
 See Environment variables below.
 
@@ -169,6 +173,7 @@ See Environment variables below.
 |---|---|---|
 | `NTHLAYER_STORE_PATH` | SQLite database path | `nthlayer.db` (cwd-relative) |
 | `NTHLAYER_MANIFESTS_DIR` | Directory of OpenSRM YAML manifests | unset (catalogue empty) |
+| `NTHLAYER_CORE_TOKENS_FILE` | JSON file of token hashes, principals and roles | unset (no authentication; loopback only) |
 
 **`NTHLAYER_STORE_PATH`** — when unset, the server opens `nthlayer.db`
 in the process's current working directory and SQLite's WAL mode adds
@@ -196,6 +201,60 @@ file) is NOT equivalent to unset — it resolves to the server's cwd,
 which usually IS a directory, so the catalogue silently scans cwd for
 `*.yaml` and `*.yml`. Leave the variable unset rather than setting it
 to empty.
+
+**`NTHLAYER_CORE_TOKENS_FILE`**: see [Authentication](#authentication).
+Unlike the manifests directory, a path that cannot be read, an empty value
+or a malformed file stops the server at startup.
+
+### Authentication
+
+Core identifies callers by bearer token [opensrm-xgm4]. Each request sends
+`Authorization: Bearer <token>`; core looks up the token's SHA-256 in the
+tokens file and admits the caller as that entry's principal.
+
+```json
+{"tokens": [
+  {"sha256": "<sha256 hex of the token>", "principal": "workers", "roles": ["writer"]},
+  {"sha256": "<sha256 hex of another token>", "principal": "bench-alice", "roles": ["operator"]}
+]}
+```
+
+Make a token and its hash with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`
+and `printf %s "$TOKEN" | sha256sum`. The file holds only hashes, so it is
+not itself a credential. Every entry has exactly the three keys, a 64-digit
+hex `sha256` that no other entry repeats, a non-blank `principal` (not
+`anonymous`, which is reserved) and a non-empty `roles` list. One principal
+may have several tokens, for rotation. The file is read at startup: restart
+core after editing it.
+
+| Role | May call |
+|---|---|
+| `reader` | GET routes |
+| `writer` | every route (workers, the override adapter) |
+| `operator` | every route (a human at Bench) |
+
+- A missing, malformed or unknown token is `401 {"error": "unauthorized"}`;
+  a token whose roles do not allow the method is `403 {"error":
+  "forbidden"}`. `GET /health` needs no token.
+- `GET /whoami` returns the caller's `principal`, `roles` and the `auth`
+  mode: `token`, `open` or `insecure-no-auth`.
+- Core stamps the caller's principal as `recorded_by` on every verdict
+  (outcome and override children included), assessment, change and change
+  freeze it stores, replacing any `recorded_by` in the body and keeping
+  the body's own producer fields. Writes with no stored body (heartbeats,
+  component state, case leases and resolutions, freeze lifts,
+  suppressions, manifest reloads) are logged as `core_write` with the
+  principal.
+
+Which mode core starts in:
+
+| Tokens file | `--host` | `--insecure-no-auth` | Result |
+|---|---|---|---|
+| set | any | no | `token`: every caller needs a token |
+| set | any | yes | refuses to start (the two contradict) |
+| unset | `127.0.0.1`, `::1`, `localhost` | no | `open`: every caller is `anonymous` |
+| unset | anything else (`0.0.0.0` included) | no | refuses to start, exit 2 |
+| unset | any | yes | `insecure-no-auth`: as `open`, logged as a warning at startup |
 
 ### Manifests directory layout
 
@@ -311,7 +370,7 @@ appear "missing" — the later file wins in load order.
 
 #### 7. Remote curl times out
 
-`nthlayer-core serve` binds to `0.0.0.0:8000` by default, so a local
+With `--host 0.0.0.0` (and a tokens file), a local
 `curl localhost:8000/health` returns `{"status":"ok"}` even when
 remote clients time out. The timeout (as opposed to a connection
 refused) is the tell: the SYN is being dropped, not rejected, which
@@ -319,8 +378,8 @@ means a firewall — cloud provider security group, host `ufw`/`iptables`,
 or a corporate egress filter — is blocking 8000 inbound. Open the
 port for trusted CIDRs, or keep the server on `--host 127.0.0.1` and
 reach it through an SSH tunnel (`ssh -L 8000:localhost:8000 host`).
-Binding to `0.0.0.0` on an internet-exposed host without authentication
-is itself a hardening problem — see How-to: hardening for production.
+Core refuses to bind `0.0.0.0` without a tokens file unless started with
+`--insecure-no-auth`; see [Authentication](#authentication).
 
 #### Out of scope for this table
 
@@ -331,9 +390,9 @@ A few classes of failure are deliberately not covered here:
   are deployed. See `nthlayer-workers`.
 - **TLS, reverse proxy, certificate renewal** — core speaks plain HTTP
   by design. See How-to: hardening for production below.
-- **Authentication, authorization, rate limiting** — core has none in
-  v1.5; the deployment is expected to terminate auth at a reverse
-  proxy. See How-to: hardening for production below.
+- **Rate limiting, and auth beyond static tokens** — core checks bearer
+  tokens (see [Authentication](#authentication)) but has no rate limits,
+  token expiry or SSO. See How-to: hardening for production below.
 
 ## How-to: run in a container
 
@@ -342,8 +401,14 @@ The repo's `Dockerfile` builds an image that runs `nthlayer-core serve
 
 ```bash
 docker build -t nthlayer-core .
-docker run -d --name nthlayer-core -p 8000:8000 -v nthlayer-data:/data nthlayer-core
+TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+printf '{"tokens": [{"sha256": "%s", "principal": "admin", "roles": ["operator"]}]}\n' \
+  "$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)" > tokens.json
+docker run -d --name nthlayer-core -p 8000:8000 -v nthlayer-data:/data \
+  -v "$PWD/tokens.json:/etc/nthlayer/tokens.json:ro" \
+  -e NTHLAYER_CORE_TOKENS_FILE=/etc/nthlayer/tokens.json nthlayer-core
 curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/whoami
 ```
 
 - **Store.** The image sets `NTHLAYER_STORE_PATH=/data/nthlayer.db`.
@@ -361,6 +426,14 @@ curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
   `securityContext.fsGroup: 10001`).
 - **Dependencies.** The image installs nthlayer-common from PyPI, within
   the range `pyproject.toml` declares, not from a sibling checkout.
+- **Authentication.** The image binds `0.0.0.0`, so it refuses to start
+  without a tokens file: mount one and point `NTHLAYER_CORE_TOKENS_FILE`
+  at it (`-v ./tokens.json:/etc/nthlayer/tokens.json:ro -e
+  NTHLAYER_CORE_TOKENS_FILE=/etc/nthlayer/tokens.json`), or, on a network
+  you trust, pass the whole argument list after the image name:
+  `nthlayer-core --insecure-no-auth --host 0.0.0.0 --port 8000`. Arguments
+  after the image name replace the image's `--host 0.0.0.0 --port 8000`,
+  so `--insecure-no-auth` alone would bind loopback inside the container.
 - **Configuration.** No secrets are baked in. Pass `NTHLAYER_MANIFESTS_DIR`
   and the other variables in [Environment variables](#environment-variables)
   with `-e`. To serve on another port, pass the flags after the image name
@@ -368,14 +441,17 @@ curl -s http://127.0.0.1:8000/health      # {"status":"ok"}
   nthlayer-core --host 0.0.0.0 --port 9000`.
 
 `scripts/docker_smoke.sh` builds the image and checks it end to end:
-`/health`, the uid, and a verdict surviving a restart on the same volume.
+`/health`, the uid, the refusal to start without a tokens file (exit 2),
+a 401 without a token, and a verdict, stamped `recorded_by`, surviving a
+restart on the same volume.
 It publishes on `127.0.0.1:18000`; set `SMOKE_PORT` to use another.
 
 ## How-to: hardening for production
 
-Core in v1.5 ships zero authentication, single-process SQLite, and no
+Core ships static bearer-token authentication (see
+[Authentication](#authentication)), single-process SQLite, and no
 built-in backup. This how-to covers the one prod-hardening step with an
-upstream-recommended pattern: durable storage via Litestream. Auth,
+upstream-recommended pattern: durable storage via Litestream. SSO,
 TLS, process supervision, and multi-region topology are deliberately
 out of scope and pointed at your existing infrastructure — see "What
 this guide does not cover" at the end.
@@ -489,8 +565,9 @@ Postgres-backed v2 or a fully different storage layer.
 The following production topics are deliberate non-goals for this
 guide, not future-TODO links:
 
-- **Auth, TLS, reverse proxy** — front core with your existing gateway
-  (Cloudflare, Caddy, nginx, ALB). Core speaks plain HTTP by design.
+- **TLS, reverse proxy, SSO** — front core with your existing gateway
+  (Cloudflare, Caddy, nginx, ALB). Core speaks plain HTTP by design, so a
+  bearer token crossing an untrusted network needs TLS in front of it.
 - **Process supervision (systemd / docker-compose / k8s)** — pick your
   platform's pattern. The wrapper form in "The two processes" above is
   supervisor-friendly: one process to supervise, clean exit on failure.

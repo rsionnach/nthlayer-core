@@ -199,6 +199,9 @@ def _expected_child(original: dict, body: dict) -> dict:
             ],
         )
     )
+    # Core's stamp, beside to_dict's fields [opensrm-xgm4]. The test client
+    # runs with no tokens file, so the caller is anonymous.
+    record["recorded_by"] = "anonymous"
     return record
 
 

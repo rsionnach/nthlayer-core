@@ -12,12 +12,14 @@ Outcome resolution writes a NEW verdict naming the original by an
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from datetime import datetime, timezone
 
 import structlog
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -42,6 +44,14 @@ from nthlayer_common.verdicts.models import (
     Verdict,
 )
 from nthlayer_common.verdicts.serialise import to_dict
+from nthlayer_core.auth import (
+    AuthMiddleware,
+    get_auth,
+    log_auth_mode,
+    principal_of,
+    resolve_auth,
+    set_auth,
+)
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
 from nthlayer_core.store import (
     COMPONENT_STATE_RESERVED_KEY,
@@ -268,6 +278,31 @@ async def health(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+async def whoami(request: Request) -> JSONResponse:
+    """The caller as core authenticated it [opensrm-xgm4].
+
+    ``auth`` is ``token``, ``open`` (loopback, no tokens file) or
+    ``insecure-no-auth``; in the last two every caller is ``anonymous`` with
+    every role, so a client can tell a real operator from the open default.
+    """
+    principal = principal_of(request.scope)
+    return JSONResponse({
+        "principal": principal.name,
+        "roles": sorted(principal.roles),
+        "auth": get_auth().mode.value,
+    })
+
+
+def _stamped(record: dict, request: Request) -> dict:
+    """``record`` with core's ``recorded_by``: the authenticated principal.
+
+    Set by core, never the sender: a ``recorded_by`` in the body is replaced.
+    It sits alongside any producer field (``producer``, ``source``,
+    ``declared_by``), which stays as sent [D3 decision §1].
+    """
+    return {**record, "recorded_by": principal_of(request.scope).name}
+
+
 async def openapi_json(request: Request) -> JSONResponse:
     """Serve the OpenAPI 3.1 spec.
 
@@ -323,6 +358,7 @@ async def post_verdict(request: Request) -> JSONResponse:
             status_code=422,
         )
 
+    record = _stamped(record, request)
     try:
         store = _get_store()
         vid = store.put_verdict(record)
@@ -540,7 +576,7 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     if err:
         return err
 
-    outcome_verdict = _outcome_child(original_id, original, body)
+    outcome_verdict = _stamped(_outcome_child(original_id, original, body), request)
 
     try:
         vid = store.put_verdict(outcome_verdict)
@@ -617,7 +653,9 @@ async def post_verdict_override(request: Request) -> JSONResponse:
         result = store.record_override(
             verdict_id,
             override,
-            lambda current: _override_child(verdict_id, current, event, override),
+            lambda current: _stamped(
+                _override_child(verdict_id, current, event, override), request
+            ),
         )
     except Exception as e:
         return _store_error_response("post_verdict_override", e, verdict_id=verdict_id)
@@ -677,6 +715,7 @@ async def post_assessment(request: Request) -> JSONResponse:
     if err:
         return err
 
+    record = _stamped(record, request)
     try:
         store = _get_store()
         aid = store.put_assessment(record)
@@ -767,6 +806,7 @@ async def post_change(request: Request) -> JSONResponse:
             status_code=422,
         )
     change["received_at"] = datetime.now(timezone.utc).isoformat()
+    change = _stamped(change, request)
 
     try:
         outcome = _get_store().put_change(change)
@@ -1074,6 +1114,7 @@ async def post_change_freeze(request: Request) -> JSONResponse:
             status_code=422,
         )
 
+    body = _stamped(body, request)
     try:
         store = _get_store()
         name = store.put_change_freeze(body)
@@ -1292,6 +1333,7 @@ async def get_stuck_action_requests(request: Request) -> JSONResponse:
 
 routes = [
     Route("/health", health, methods=["GET"]),
+    Route("/whoami", whoami, methods=["GET"]),
     Route("/openapi.json", openapi_json, methods=["GET"]),
     # Verdicts (immutable — no PUT/PATCH)
     Route("/verdicts", post_verdict, methods=["POST"]),
@@ -1336,8 +1378,29 @@ routes = [
     Route("/monitoring/stuck-action-requests", get_stuck_action_requests, methods=["GET"]),
 ]
 
-app = Starlette(routes=routes)
+@contextlib.asynccontextmanager
+async def _lifespan(_app: Starlette):
+    """Resolve authentication before serving, so a tokens file that cannot
+    be read stops startup rather than failing every request with a 500
+    (an app served by plain ``uvicorn nthlayer_core.server:app``;
+    ``nthlayer-core serve`` has already resolved it) [opensrm-xgm4]."""
+    get_auth()
+    yield
 
 
-def run_server(host: str = "0.0.0.0", port: int = 8000):
+app = Starlette(
+    routes=routes, middleware=[Middleware(AuthMiddleware)], lifespan=_lifespan,
+)
+
+
+def run_server(host: str = "127.0.0.1", port: int = 8000, insecure_no_auth: bool = False):
+    """Resolve authentication for ``host``, then serve.
+
+    Raises AuthConfigError, before binding, when core must not start: an
+    unreadable or malformed tokens file, or a non-loopback bind with no
+    tokens and no ``--insecure-no-auth`` [opensrm-xgm4].
+    """
+    config = resolve_auth(host, insecure_no_auth=insecure_no_auth)
+    set_auth(config)
+    log_auth_mode(config, host)
     uvicorn.run(app, host=host, port=port)

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from nthlayer_core.auth import OPEN_PATHS
 from nthlayer_core._openapi import (
     paths_assessments_cases,
     paths_changes,
@@ -47,7 +48,52 @@ def _build_paths() -> dict[str, dict[str, Any]]:
                     f"multiple paths_*.py fragments"
                 )
             paths[path] = item
+    _apply_security(paths)
     return paths
+
+
+_HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options"})
+
+# Shared under components.responses, referenced by status code.
+_AUTH_RESPONSE_REFS = {"401": "Unauthorized", "403": "Forbidden"}
+_AUTH_RESPONSES: dict[str, dict[str, Any]] = {
+    "Unauthorized": {
+        "description": (
+            "Missing, malformed or unknown bearer token (token mode only)."
+        ),
+        "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+            "examples": {"unauthorized": {"value": {"error": "unauthorized"}}},
+        }},
+    },
+    "Forbidden": {
+        "description": (
+            "The token's roles do not allow this method: reads need any "
+            "role, every other method writer or operator."
+        ),
+        "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+            "examples": {"forbidden": {"value": {
+                "error": "forbidden",
+                "detail": {"required_roles": ["operator", "writer"]},
+            }}},
+        }},
+    },
+}
+
+
+def _apply_security(paths: dict[str, dict[str, Any]]) -> None:
+    """Every operation but an open path answers 401/403; open paths opt out
+    of the document-wide bearer requirement with ``security: []``."""
+    for path, item in paths.items():
+        for method, op in item.items():
+            if method not in _HTTP_METHODS:
+                continue
+            if path in OPEN_PATHS:
+                op["security"] = []
+            else:
+                for code, name in _AUTH_RESPONSE_REFS.items():
+                    op["responses"].setdefault(code, {"$ref": f"#/components/responses/{name}"})
 
 
 def _build_schemas() -> dict[str, dict[str, Any]]:
@@ -96,7 +142,7 @@ OPENAPI: dict[str, Any] = {
     "openapi": "3.1.0",
     "info": {
         "title": "NthLayer Core API",
-        "version": "1.6.0",
+        "version": "1.7.0",
         "description": (
             "Tier-1 reliability-critical HTTP API: verdict store, case "
             "management, manifest catalogue, heartbeats, component state. "
@@ -113,7 +159,20 @@ OPENAPI: dict[str, Any] = {
     "paths": _build_paths(),
     "components": {
         "schemas": _build_schemas(),
+        "responses": _AUTH_RESPONSES,
+        "securitySchemes": {
+            "bearerAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "description": (
+                    "A token listed (as its SHA-256) in core's "
+                    "NTHLAYER_CORE_TOKENS_FILE. Not required when core runs "
+                    "open on loopback or with --insecure-no-auth."
+                ),
+            },
+        },
     },
+    "security": [{"bearerAuth": []}],
 }
 
 

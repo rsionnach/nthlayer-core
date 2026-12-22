@@ -4,8 +4,13 @@
 
 ```bash
 pip install nthlayer-core
-nthlayer-core serve --host 0.0.0.0 --port 8000
+nthlayer-core serve                      # 127.0.0.1:8000, open to local callers
+NTHLAYER_CORE_TOKENS_FILE=tokens.json nthlayer-core serve --host 0.0.0.0
 ```
+
+Core binds 127.0.0.1 by default. Serving other machines needs a tokens file
+(bearer tokens mapped to principals and roles) or an explicit
+`--insecure-no-auth`; see `docs/deploying.md` → Authentication.
 
 The console script was `nthlayer` before 4.0.0; it was renamed to `nthlayer-core` because nthlayer-generate owns `nthlayer` (opensrm-dww5).
 
@@ -89,7 +94,7 @@ WAL mode + `PRAGMA synchronous=NORMAL` + `busy_timeout=5000`. Thread-local conne
 ## CLI
 
 ```bash
-nthlayer-core serve [--host 0.0.0.0] [--port 8000]   # start the HTTP server
+nthlayer-core serve [--host 127.0.0.1] [--port 8000] [--insecure-no-auth]   # start the HTTP server
 nthlayer-core -V                                    # print version
 ```
 
