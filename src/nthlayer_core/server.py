@@ -60,6 +60,9 @@ from nthlayer_core.store import (
     OVERRIDE_CONFLICT,
     OVERRIDE_NOT_FOUND,
     OVERRIDE_NOT_OPEN,
+    OUTCOME_DUPLICATE,
+    OUTCOME_NOT_FOUND,
+    OUTCOME_NOT_OPEN,
     ChangeConflict,
     InvalidComponentState,
     Store,
@@ -602,20 +605,30 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     if err:
         return err
 
-    outcome_verdict = _stamped(_outcome_child(original_id, original, body), request)
-
+    child_id = body.get("id", f"out-{original_id}")
     try:
-        vid = store.put_verdict(outcome_verdict)
-        return JSONResponse({"id": vid}, status_code=201)
-    except Exception as e:
-        if "UNIQUE constraint" in str(e):
-            return JSONResponse(
-                {"error": "duplicate", "detail": {"id": outcome_verdict["id"]}},
-                status_code=409,
-            )
-        return _store_error_response(
-            "post_verdict_outcome", e, verdict_id=outcome_verdict["id"]
+        result = store.record_outcome(
+            original_id,
+            child_id,
+            lambda current: _stamped(_outcome_child(original_id, current, body), request),
         )
+    except Exception as e:
+        return _store_error_response("post_verdict_outcome", e, verdict_id=child_id)
+
+    if result == OUTCOME_NOT_FOUND:
+        # Deleted (retention) between the read above and the write.
+        return JSONResponse(
+            {"error": "not_found", "detail": {"id": original_id}}, status_code=404)
+    if result == OUTCOME_DUPLICATE:
+        return JSONResponse(
+            {"error": "duplicate", "detail": {"id": child_id}}, status_code=409)
+    if result == OUTCOME_NOT_OPEN:
+        # The outcome in effect is not pending: an override or another
+        # outcome is already in effect, and this one would replace it on
+        # every read [opensrm-c4f3]. No detail, as override_not_open.
+        logger.warning("outcome_blocked_by_status", verdict_id=original_id)
+        return JSONResponse({"error": "outcome_not_open"}, status_code=422)
+    return JSONResponse({"id": child_id}, status_code=201)
 
 
 async def post_verdict_override(request: Request) -> JSONResponse:

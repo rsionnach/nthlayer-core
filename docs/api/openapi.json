@@ -529,7 +529,7 @@
     "/verdicts/{verdict_id}/outcome": {
       "post": {
         "summary": "Resolve a verdict's outcome (lineage-style)",
-        "description": "Creates a NEW verdict with ``type='outcome_resolution'`` in the canonical ``to_dict`` shape: producer ``nthlayer-core``, ``outcome.status`` from ``outcome_status`` and ``outcome.resolution`` from ``resolution``, and a ``relations`` entry ``{kind: outcome_of, id: <original_id>, target_kind: verdict}``. It also carries ``parent_ids=[original_id]``, and since opensrm-i0jq no top-level ``outcome_status``, ``resolution`` or ``reasoning`` mirror. The original verdict is never mutated; reads of it return the outcome in effect (opensrm-5lo1). The new verdict id defaults to ``out-<original_id>`` if not supplied. Returns 404 if the original verdict does not exist; 409 ``duplicate`` if the synthesized outcome id is already taken.",
+        "description": "Creates a NEW verdict with ``type='outcome_resolution'`` in the canonical ``to_dict`` shape: producer ``nthlayer-core``, ``outcome.status`` from ``outcome_status`` and ``outcome.resolution`` from ``resolution``, and a ``relations`` entry ``{kind: outcome_of, id: <original_id>, target_kind: verdict}``. It also carries ``parent_ids=[original_id]``, and since opensrm-i0jq no top-level ``outcome_status``, ``resolution`` or ``reasoning`` mirror. The original verdict is never mutated; reads of it return the outcome in effect (opensrm-5lo1). The new verdict id defaults to ``out-<original_id>`` if not supplied. Returns 404 if the original verdict does not exist; 409 ``duplicate`` if the synthesized outcome id is already taken (checked first, so a retry keeps that answer); 422 ``outcome_not_open`` if the outcome in effect is not pending, as on /override (opensrm-c4f3). The check and the write are one transaction.",
         "operationId": "postVerdictOutcome",
         "tags": [
           "verdicts"
@@ -617,7 +617,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` \u2014 request body is not a valid JSON object.",
+            "description": "``invalid_json`` \u2014 request body is not a valid JSON object; or ``outcome_not_open`` with no ``detail`` \u2014 the outcome in effect is not pending (an override or another outcome is in effect), nothing written (opensrm-c4f3).",
             "content": {
               "application/json": {
                 "schema": {

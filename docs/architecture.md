@@ -86,7 +86,7 @@ nthlayer-core/
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
-| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate. |
+| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate \| 422 `outcome_not_open` (outcome in effect not pending, opensrm-c4f3). |
 | `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `override_not_open` (outcome in effect not pending; no `detail`; logged as `override_blocked_by_status`; opensrm-921s, opensrm-j6n1) \| 422 `validation_error` (schema failure, with `detail`) \| 422 `invalid_json` (body not valid JSON or not an object, with `detail`). |
 
 The `outcome_resolution` child is common's `to_dict` of a `Verdict`
@@ -492,6 +492,11 @@ Core-specific methods (not on the VerdictStore ABC):
   published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the
   column is added, old rows read as they did, other tables are untouched,
   re-opening and several stores opening at once are safe.
+- `test_outcome_only_if_pending.py` (opensrm-c4f3) — /outcome over an
+  override (made through /override) is 422 `outcome_not_open` and writes
+  nothing; a repeated POST stays 409 `duplicate`; a stored non-pending
+  outcome is not open; a verdict with no outcome reads pending; two
+  outcomes racing on one verdict, one lands.
 - `test_time_keys.py` (opensrm-urxy) — verdicts, assessments, suppressions,
   stuck action requests and retention compare instants, each spelled with an
   offset whose text points the other way, expected values from `datetime`;

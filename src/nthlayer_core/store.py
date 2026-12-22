@@ -977,6 +977,50 @@ class Store(VerdictStore):
                 return OVERRIDE_CONFLICT
         return OVERRIDE_RECORDED
 
+    def record_outcome(
+        self,
+        verdict_id: str,
+        child_id: str,
+        build_child: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> str:
+        """Record an outcome of ``verdict_id`` as a child, or say why not
+        [opensrm-c4f3].
+
+        One BEGIN IMMEDIATE transaction from the first read to the insert, as
+        record_override holds, so an override cannot land between the check
+        and the write. In order:
+
+        - OUTCOME_NOT_FOUND: no verdict has the id.
+        - OUTCOME_DUPLICATE: a verdict already has ``child_id`` (a repeated
+          POST; before this check existed it was the only refusal, and its
+          409 is what learn and respond read as "already written").
+        - OUTCOME_NOT_OPEN: the outcome in effect (the derived read; none
+          reads pending) is not in OPEN_FOR_OUTCOME, so an outcome cannot
+          replace an override or another outcome as the one in effect.
+        - Otherwise ``build_child`` is called with the derived read of the
+          verdict and its result inserted: OUTCOME_RECORDED.
+        """
+        with self.write_transaction() as conn:
+            stored = self._get_stored_verdict(verdict_id)
+            if stored is None:
+                return OUTCOME_NOT_FOUND
+            taken = conn.execute(
+                "SELECT 1 FROM verdicts WHERE id = ?", (child_id,)).fetchone()
+            if taken is not None:
+                return OUTCOME_DUPLICATE
+            current = self._with_derived([stored])[0]
+            if _outcome_status(current) not in OPEN_FOR_OUTCOME:
+                return OUTCOME_NOT_OPEN
+            child = build_child(current)
+            if child.get("id") != child_id:
+                raise ValueError(f"built child id {child.get('id')!r} is not {child_id!r}")
+            relations = parse_relations(child.get("relations"))
+            try:
+                self._insert_verdict(conn, child, relations)
+            except sqlite3.IntegrityError:
+                return OUTCOME_DUPLICATE
+        return OUTCOME_RECORDED
+
     def _recorded_overrides(
         self, conn: sqlite3.Connection, verdict_id: str, stored: dict[str, Any]
     ) -> list[Override | None] | None:
@@ -1713,6 +1757,18 @@ OVERRIDE_REPLAYED = "replayed"
 OVERRIDE_CONFLICT = "conflict"
 OVERRIDE_NOT_OPEN = "not_open"
 OVERRIDE_NOT_FOUND = "not_found"
+
+# Store.record_outcome results [opensrm-c4f3].
+OUTCOME_RECORDED = "recorded"
+OUTCOME_DUPLICATE = "duplicate"
+OUTCOME_NOT_OPEN = "not_open"
+OUTCOME_NOT_FOUND = "not_found"
+
+# The outcome statuses in effect that an outcome may follow: only pending.
+# The same set as common's OPEN_FOR_OVERRIDE today, named apart because it
+# answers a different question (D2/A1: an override reverses a decision; an
+# outcome resolves one still open) [opensrm-c4f3].
+OPEN_FOR_OUTCOME = frozenset({"pending"})
 
 
 def _outcome_status(verdict: dict[str, Any]) -> Any:

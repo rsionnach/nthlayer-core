@@ -447,7 +447,10 @@ PATHS: dict[str, dict] = {
                 "the outcome in effect (opensrm-5lo1). The new verdict id "
                 "defaults to ``out-<original_id>`` if not supplied. "
                 "Returns 404 if the original verdict does not exist; 409 ``duplicate`` if the synthesized outcome "
-                "id is already taken."
+                "id is already taken (checked first, so a retry keeps that "
+                "answer); 422 ``outcome_not_open`` if the outcome in effect "
+                "is not pending, as on /override (opensrm-c4f3). The check "
+                "and the write are one transaction."
             ),
             "operationId": "postVerdictOutcome",
             "tags": ["verdicts"],
@@ -541,7 +544,10 @@ PATHS: dict[str, dict] = {
                 "422": {
                     "description": (
                         "``invalid_json`` — request body is not a valid "
-                        "JSON object."
+                        "JSON object; or ``outcome_not_open`` with no "
+                        "``detail`` — the outcome in effect is not pending "
+                        "(an override or another outcome is in effect), "
+                        "nothing written (opensrm-c4f3)."
                     ),
                     "content": {
                         "application/json": {
