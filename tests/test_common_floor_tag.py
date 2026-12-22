@@ -117,6 +117,10 @@ EXCLUDING = [
     "nthlayer-common>=6.3.0,<=6.2.9",
     "nthlayer-common>=6.3.0,<6",
     "nthlayer-common<7.0.0,>=6.3.0,!=6.3.0; python_version >= '3.11'",
+    # PEP 440 pads with zeros, so 6.3.0.0 IS 6.3.0: the script refuses a
+    # clause of more than three parts rather than compare it.
+    "nthlayer-common>=6.3.0,!=6.3.0.0,<7.0.0",
+    "nthlayer-common>=6.3.0,<6.3.0.0",
 ]
 
 # Clauses the script cannot compare with the floor: refused, never guessed.
@@ -164,7 +168,7 @@ def test_names_that_only_share_a_prefix_are_not_common():
 
 def test_parametrize_lists_are_not_empty():
     assert len(ACCEPTED) >= 16 and len(REFUSED) >= 11
-    assert len(EXCLUDING) >= 10 and len(UNREADABLE) >= 2
+    assert len(EXCLUDING) >= 12 and len(UNREADABLE) >= 2
 
 
 @pytest.mark.parametrize(
