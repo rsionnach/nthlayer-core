@@ -468,8 +468,10 @@ _TOP_LEVEL_KEPT = ("type", "created_at", "parent_ids", "chain_depth", "pipeline_
 _MIRROR_DROPPED = ("outcome_status", "resolution", "reasoning")
 
 
-# What POST /verdicts stores as created_at without checking it: a string
-# that is not ISO-8601 (the ValueError path) and a JSON number (not a string).
+# What a store holds as created_at unchecked: a string that is not ISO-8601
+# (the ValueError path) and a JSON number (not a string). POST /verdicts
+# wrote such children until opensrm-bjlu refused outcome children there, so
+# they are written to the store here; stores written before it still hold them.
 _UNDATED = ["not-a-date", 123]
 assert len(_UNDATED) == 2
 
@@ -481,21 +483,20 @@ class TestUnparseableTimestamp:
         store.put_verdict(_child("c-dated", "d1", "outcome_of", ts=_at(10), status="confirmed"))
         bad = _child("c-bad", "d1", "outcome_of", ts=_at(20), status="incorrect")
         bad["created_at"] = bad_ts
-        assert (await client.post("/verdicts", json=bad)).status_code == 201
+        store.put_verdict(bad)
         r = await client.get("/verdicts/d1")
         assert r.status_code == 200
         assert r.json()["derived"]["outcome_in_effect_id"] == "c-dated"
 
     async def test_a_child_with_a_bad_timestamp_ranks_below_a_dated_one(self, client, store):
-        """POST /verdicts stores created_at as sent, so a child's Timestamp can
-        fail to parse. Reading its decision must not fail, and C3 can only
+        """A stored child's Timestamp can fail to parse. Reading its decision must not fail, and C3 can only
         rank a child it can date: the dated child stays in effect even though
         the undated one was received later."""
         store.put_verdict(_decision("d1"))
         store.put_verdict(_child("c-dated", "d1", "outcome_of", ts=_at(10), status="confirmed"))
         bad = _child("c-bad", "d1", "outcome_of", ts=_at(20), status="incorrect")
         bad["created_at"] = "not-a-date"
-        assert (await client.post("/verdicts", json=bad)).status_code == 201
+        store.put_verdict(bad)
         r = await client.get("/verdicts/d1")
         assert r.status_code == 200
         assert (r.json()["derived"]["outcome_in_effect_id"], r.json()["outcome"]["status"]) == (
@@ -506,7 +507,7 @@ class TestUnparseableTimestamp:
         for cid, status in (("c-bad-1", "confirmed"), ("c-bad-2", "incorrect")):
             child = _child(cid, "d1", "outcome_of", ts=_at(10), status=status)
             child["created_at"] = "not-a-date"
-            assert (await client.post("/verdicts", json=child)).status_code == 201
+            store.put_verdict(child)
         r = await client.get("/verdicts/d1")
         assert r.json()["derived"]["outcome_in_effect_id"] == "c-bad-2"
 

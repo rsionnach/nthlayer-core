@@ -63,6 +63,8 @@ from nthlayer_core.store import (
     OUTCOME_DUPLICATE,
     OUTCOME_NOT_FOUND,
     OUTCOME_NOT_OPEN,
+    PUT_DUPLICATE,
+    RecordConflict,
     ChangeConflict,
     InvalidComponentState,
     Store,
@@ -298,6 +300,33 @@ async def whoami(request: Request) -> JSONResponse:
     })
 
 
+# What reads count as an outcome or reversal child (Store._with_derived): a
+# relation of these kinds, or a legacy row of this type [opensrm-bjlu].
+_CHILD_RELATION_KINDS = frozenset({"outcome_of", "reverses"})
+_CHILD_TYPE = "outcome_resolution"
+
+
+def _child_field(record: dict) -> str | None:
+    """The field that makes ``record`` an outcome or reversal child, or None.
+    Its relations have already been checked as a list of Relation entries."""
+    if record.get("type") == _CHILD_TYPE:
+        return "type"
+    for entry in record.get("relations") or []:
+        if entry.get("kind") in _CHILD_RELATION_KINDS:
+            return "relations"
+    return None
+
+
+def _conflict_response(conflict: RecordConflict) -> JSONResponse:
+    """The id is stored with different content: 409 ``duplicate``, the answer
+    it always was, which learn and respond read as already written. An
+    identical repeat is 200 instead [opensrm-rmf9]. Logged with the id, as
+    ``change_conflict`` is, so the operator can find the sender."""
+    logger.info("record_conflict", kind=conflict.kind, record_id=conflict.record_id)
+    return JSONResponse(
+        {"error": "duplicate", "detail": {"id": conflict.record_id}}, status_code=409)
+
+
 def _stamped(record: dict, request: Request) -> dict:
     """``record`` with core's ``recorded_by``: the authenticated principal.
 
@@ -387,18 +416,37 @@ async def post_verdict(request: Request) -> JSONResponse:
             status_code=422,
         )
 
+    # [opensrm-bjlu] Reads take an outcome child's outcome as the one in
+    # effect, and a reverses child as a reversal, so a child stored here
+    # would skip the checks /outcome and /override make in their write
+    # transaction (CLAUDE.md rules 2 and 3). Refused: those routes write
+    # every such child.
+    field = _child_field(record)
+    if field is not None:
+        logger.info("verdict_child_refused", verdict_id=record.get("id"), field=field)
+        return JSONResponse(
+            {
+                "error": "verdict_invalid",
+                "detail": {
+                    "fields": [field],
+                    "message": "outcome and reversal children are written by "
+                               "POST /verdicts/{id}/outcome and /override",
+                },
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
+
     record = _stamped(record, request)
     try:
-        store = _get_store()
-        vid = store.put_verdict(record)
-        return JSONResponse({"id": vid}, status_code=201)
+        result = _get_store().put_verdict_once(record)
+    except RecordConflict as conflict:
+        return _conflict_response(conflict)
     except Exception as e:
-        if "UNIQUE constraint" in str(e):
-            return JSONResponse(
-                {"error": "duplicate", "detail": {"id": record.get("id")}},
-                status_code=409,
-            )
         return _store_error_response("post_verdict", e, verdict_id=record.get("id"))
+    if result == PUT_DUPLICATE:
+        return JSONResponse({"id": record["id"], "duplicate": True}, status_code=200)
+    return JSONResponse({"id": record["id"]}, status_code=201)
 
 
 async def get_verdicts(request: Request) -> JSONResponse:
@@ -756,16 +804,14 @@ async def post_assessment(request: Request) -> JSONResponse:
 
     record = _stamped(record, request)
     try:
-        store = _get_store()
-        aid = store.put_assessment(record)
-        return JSONResponse({"id": aid}, status_code=201)
+        result = _get_store().put_assessment_once(record)
+    except RecordConflict as conflict:
+        return _conflict_response(conflict)
     except Exception as e:
-        if "UNIQUE constraint" in str(e):
-            return JSONResponse(
-                {"error": "duplicate", "detail": {"id": record.get("id")}},
-                status_code=409,
-            )
         return _store_error_response("post_assessment", e, assessment_id=record.get("id"))
+    if result == PUT_DUPLICATE:
+        return JSONResponse({"id": record["id"], "duplicate": True}, status_code=200)
+    return JSONResponse({"id": record["id"]}, status_code=201)
 
 
 async def get_assessments(request: Request) -> JSONResponse:
@@ -985,16 +1031,15 @@ async def post_case(request: Request) -> JSONResponse:
         )
 
     try:
-        store = _get_store()
-        cid = store.put_case(body, recorded_by=_principal_name(request))
-        return JSONResponse({"id": cid, "priority": body["priority"]}, status_code=201)
+        result = _get_store().put_case_once(body, recorded_by=_principal_name(request))
+    except RecordConflict as conflict:
+        return _conflict_response(conflict)
     except Exception as e:
-        if "UNIQUE constraint" in str(e):
-            return JSONResponse(
-                {"error": "duplicate", "detail": {"id": body.get("id")}},
-                status_code=409,
-            )
         return _store_error_response("post_case", e, case_id=body.get("id"))
+    if result == PUT_DUPLICATE:
+        return JSONResponse(
+            {"id": body["id"], "priority": body["priority"], "duplicate": True}, status_code=200)
+    return JSONResponse({"id": body["id"], "priority": body["priority"]}, status_code=201)
 
 
 async def get_cases(request: Request) -> JSONResponse:

@@ -81,7 +81,7 @@ nthlayer-core/
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/verdicts` | 201 `{id}` \| 400 `envelope_invalid` (malformed CE envelope, envelope_version=null) \| 422 `verdict_invalid` (missing id/type/created_at; envelope_version=null for raw, "1.0" for unwrapped envelope) \| 409 duplicate. `+00:00` timezone offset in `created_after`/`created_before` URL-safe (+ decoded as space handled). |
+| `POST` | `/verdicts` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content, opensrm-rmf9) \| 400 `envelope_invalid` (malformed CE envelope, envelope_version=null) \| 422 `verdict_invalid` (missing id/type/created_at; envelope_version=null for raw, "1.0" for unwrapped envelope; also an outcome or reversal child, `fields: [relations]` or `[type]`, opensrm-bjlu) \| 409 duplicate (same id, different content). `+00:00` timezone offset in `created_after`/`created_before` URL-safe (+ decoded as space handled). |
 | `GET` | `/verdicts` | list; query params: `service`, `type`, `created_after`, `created_before`, `limit` (default 100). |
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
@@ -148,7 +148,7 @@ one: it is the VerdictStore round-trip of what was written.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/assessments` | 201 `{id}` \| 422 missing_fields (required: id, service, kind, created_at) \| 409 duplicate. |
+| `POST` | `/assessments` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content) \| 422 missing_fields (required: id, service, kind, created_at) \| 409 duplicate (different content). |
 | `GET` | `/assessments` | list; query params: `service`, `kind`, `limit` (default 100). |
 
 ### Deploy and config changes [opensrm-l6qh.2]
@@ -165,7 +165,7 @@ Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/cases` | 201 `{id, priority}` \| 422 missing_fields (required: id, kind, created_at, underlying_verdict) \| 409 duplicate. Priority explicit or derived from blast_radius + has_active_incident. |
+| `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident. |
 | `GET` | `/cases` | list; query params: `state`, `priority`, `service`, `limit` (default 100). |
 | `GET` | `/cases/{case_id}` | dict \| 404 not_found; expired leases show state=pending. |
 | `PUT` | `/cases/{case_id}/lease` | 200 `{leased, holder}` \| 409 lease_conflict \| 422 expires_at in past or missing \| 404 not_found. |
@@ -382,6 +382,15 @@ Core-specific methods (not on the VerdictStore ABC):
   `OVERRIDE_NOT_OPEN` / `OVERRIDE_NOT_FOUND` [opensrm-9pz6] — the check
   and the insert of `/override`, in one `BEGIN IMMEDIATE` transaction
   (see the override child above). `build_child` gets the derived read.
+- `put_verdict_once(verdict)`, `put_assessment_once(assessment)`,
+  `put_case_once(case, recorded_by=)` → `PUT_CREATED` / `PUT_DUPLICATE`,
+  raising `RecordConflict(kind, record_id)` for the same id with different
+  content [opensrm-rmf9]: the read and the insert in one write transaction,
+  as `put_change`. Verdicts and assessments compare their content without
+  `recorded_by`, exactly as sent (a `created_at` spelled at another offset
+  is different content); a case compares `_CASE_CREATION_FIELDS` as stored,
+  its `created_at` as an instant. A conflict logs `record_conflict`. The
+  routes call these; `put_verdict` and the rest stay the plain inserts.
 - `record_outcome(verdict_id, child_id, build_child)` → one of
   `OUTCOME_RECORDED` / `OUTCOME_DUPLICATE` / `OUTCOME_NOT_OPEN` /
   `OUTCOME_NOT_FOUND` [opensrm-c4f3] — the check and the insert of
@@ -498,6 +507,14 @@ Core-specific methods (not on the VerdictStore ABC):
   published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the
   column is added, old rows read as they did, other tables are untouched,
   re-opening and several stores opening at once are safe.
+- `test_idempotent_put.py` (opensrm-rmf9) — a repeated verdict, assessment
+  or case with the same content is 200 duplicate and writes nothing (raw or
+  enveloped, from another principal, a case after it was leased, its
+  created_at spelled at another offset); a different value is 409 and the
+  first stays; two identical puts racing, one created, 30 rounds.
+- `test_verdict_child_refused.py` (opensrm-bjlu) — POST /verdicts refuses an
+  `outcome_of` or `reverses` relation and a legacy `outcome_resolution` row,
+  and accepts every other kind in common's `RELATION_RULES`.
 - `test_outcome_only_if_pending.py` (opensrm-c4f3) — /outcome over an
   override (made through /override) is 422 `outcome_not_open` and writes
   nothing; a repeated POST stays 409 `duplicate`; a stored non-pending
