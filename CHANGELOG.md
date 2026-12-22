@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.1.0](https://github.com/rsionnach/nthlayer-core/compare/v5.0.0...v5.1.0) (2026-12-22)
+
+
+### Features
+
+* only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([181c753](https://github.com/rsionnach/nthlayer-core/commit/181c753d1fad4904e43d3cb2082b12050a397026))
+* record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([181c753](https://github.com/rsionnach/nthlayer-core/commit/181c753d1fad4904e43d3cb2082b12050a397026))
+
+
+### Documentation
+
+* advisory fold-ins for the floor-tag CI · opensrm-nzs2.2 ([bc63020](https://github.com/rsionnach/nthlayer-core/commit/bc63020cd980d3b3511d41b76cabede465e5e885))
+
 ## [5.0.0](https://github.com/rsionnach/nthlayer-core/compare/v4.6.1...v5.0.0) (2026-12-22)
 
 
