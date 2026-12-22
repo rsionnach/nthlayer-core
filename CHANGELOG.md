@@ -12,19 +12,7 @@ was being done. This narrative is the honest substitute.
 ### Features
 
 * only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([181c753](https://github.com/rsionnach/nthlayer-core/commit/181c753d1fad4904e43d3cb2082b12050a397026))
-* only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([9eb4e67](https://github.com/rsionnach/nthlayer-core/commit/9eb4e6798e2f40ff5bdf5bb5611a39d6addb5b85))
-* only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([ce9a58c](https://github.com/rsionnach/nthlayer-core/commit/ce9a58c75ede9b8927d533d2c33f4f67549603cc))
-* only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([c39be0b](https://github.com/rsionnach/nthlayer-core/commit/c39be0b211cdface033cea5a5b0524c6ec7b28e9))
-* only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([df69f62](https://github.com/rsionnach/nthlayer-core/commit/df69f62ef5a89cf49ca6c503dea6f399d580ea70))
-* only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([9ea9763](https://github.com/rsionnach/nthlayer-core/commit/9ea976300f36226f5a7d434b1287402dc4ccf5ae))
-* only an operator may post an approval; upgrading from 5.0.0, give every Bench token the operator role (opensrm-mleh) ([69bbd5b](https://github.com/rsionnach/nthlayer-core/commit/69bbd5b62f50e7e6bc7d6871e7ff43d0737c844a))
 * record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([181c753](https://github.com/rsionnach/nthlayer-core/commit/181c753d1fad4904e43d3cb2082b12050a397026))
-* record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([9eb4e67](https://github.com/rsionnach/nthlayer-core/commit/9eb4e6798e2f40ff5bdf5bb5611a39d6addb5b85))
-* record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([ce9a58c](https://github.com/rsionnach/nthlayer-core/commit/ce9a58c75ede9b8927d533d2c33f4f67549603cc))
-* record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([c39be0b](https://github.com/rsionnach/nthlayer-core/commit/c39be0b211cdface033cea5a5b0524c6ec7b28e9))
-* record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([df69f62](https://github.com/rsionnach/nthlayer-core/commit/df69f62ef5a89cf49ca6c503dea6f399d580ea70))
-* record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([9ea9763](https://github.com/rsionnach/nthlayer-core/commit/9ea976300f36226f5a7d434b1287402dc4ccf5ae))
-* record who wrote rows with no body, schema 1.8.0 (opensrm-gzbq) ([69bbd5b](https://github.com/rsionnach/nthlayer-core/commit/69bbd5b62f50e7e6bc7d6871e7ff43d0737c844a))
 
 
 ### Documentation
