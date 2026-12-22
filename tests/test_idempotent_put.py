@@ -118,25 +118,6 @@ class TestVerdicts:
             store.put_verdict_once(_verdict(confidence=0.4))
         assert (caught.value.kind, caught.value.record_id) == ("verdict", "v1")
 
-    def test_two_identical_puts_racing_write_one(self, tmp_path):
-        """The read and the insert are one transaction: of two identical puts
-        at once, one is created and one is a duplicate, every round. A put
-        that raises fails the test through ``result()``."""
-        for round_no in range(RACE_ROUNDS):
-            store = Store(tmp_path / f"race-{round_no}.db")
-            try:
-                barrier = threading.Barrier(2)
-
-                def put(_: int, store=store, barrier=barrier) -> str:
-                    barrier.wait(timeout=10)
-                    return store.put_verdict_once(_verdict())
-
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    futures = [pool.submit(put, i) for i in range(2)]
-                    results = sorted(f.result() for f in futures)
-                assert results == sorted([PUT_CREATED, PUT_DUPLICATE]), round_no
-            finally:
-                store.close()
 
 class TestAssessments:
     async def test_an_identical_repeat_is_200_duplicate(self, client, store):
@@ -199,3 +180,36 @@ class TestCases:
         resp = await client.post("/cases", json=_case(**{"priority": "P2", field: value}))
         assert resp.status_code == 409
         assert resp.json() == {"error": "duplicate", "detail": {"id": "case-1"}}
+
+
+# Every put_*_once, with a body its route would pass on (a case's priority
+# is set by POST /cases before the store sees it).
+RACERS = [
+    ("verdict", lambda store: store.put_verdict_once(_verdict())),
+    ("assessment", lambda store: store.put_assessment_once(_snapshot())),
+    ("case", lambda store: store.put_case_once(_case(priority="P2"), recorded_by="respond")),
+]
+assert [kind for kind, _ in RACERS] == ["verdict", "assessment", "case"]
+
+
+@pytest.mark.parametrize("kind, put_once", RACERS, ids=[kind for kind, _ in RACERS])
+def test_two_identical_puts_racing_write_one(tmp_path, kind, put_once):
+    """The read and the insert are one transaction: of two identical puts at
+    once, one is created and one is a duplicate, every round. A put that
+    raises (an IntegrityError from a split read) fails the test through
+    ``result()``."""
+    for round_no in range(RACE_ROUNDS):
+        store = Store(tmp_path / f"race-{kind}-{round_no}.db")
+        try:
+            barrier = threading.Barrier(2)
+
+            def put(_: int, store=store, barrier=barrier) -> str:
+                barrier.wait(timeout=10)
+                return put_once(store)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(put, i) for i in range(2)]
+                results = sorted(f.result() for f in futures)
+            assert results == sorted([PUT_CREATED, PUT_DUPLICATE]), round_no
+        finally:
+            store.close()
