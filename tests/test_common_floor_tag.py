@@ -73,6 +73,12 @@ ACCEPTED = [
     "nthlayer-common>=6.3.0,!=6.3.1,<7.0.0",
     "NthLayer_Common>=6.3.0,<7.0.0",
     "nthlayer.common>=6.3.0,<7.0.0",
+    "nthlayer--common>=6.3.0,<7.0.0",
+    "nthlayer-common(>=6.3.0,<7.0.0)",
+    "nthlayer-common<7.0.0,>=6.3.0; python_version >= '3.11'",
+    "nthlayer-common>=6.3.0,<=7",
+    "nthlayer-common>=6.3.0,<6.3.1",
+    "nthlayer-common>=6.3.0,<=6.3.0",
 ]
 
 
@@ -97,6 +103,53 @@ REFUSED = [
 ]
 
 
+# Valid PEP 508 ranges whose own specifier EXCLUDES their >= floor, so the
+# tag would be a version the range does not admit. packaging says so in
+# test_excluding_ranges_exclude_their_floor_per_packaging, not the script.
+EXCLUDING = [
+    "nthlayer-common>=6.3.0,>6.3.5,<7.0.0",
+    "nthlayer-common>=6.3.0,==6.4.0",
+    "nthlayer-common>=6.3.0,~=6.4",
+    "nthlayer-common>=6.3.0,===6.4.0",
+    "nthlayer-common>=6.3.0,!=6.3.0,<7.0.0",
+    "nthlayer-common>=6.3.0,!=6.3,<7.0.0",
+    "nthlayer-common>=6.3.0,<6.3.0",
+    "nthlayer-common>=6.3.0,<=6.2.9",
+    "nthlayer-common>=6.3.0,<6",
+    "nthlayer-common<7.0.0,>=6.3.0,!=6.3.0; python_version >= '3.11'",
+]
+
+# Clauses the script cannot compare with the floor: refused, never guessed.
+UNREADABLE = [
+    "nthlayer-common>=6.3.0,!=6.3.*,<7.0.0",
+    "nthlayer-common>=6.3.0,<7.0.0rc1",
+]
+
+
+@pytest.mark.parametrize("requirement", ACCEPTED)
+def test_accepted_ranges_admit_their_floor_per_packaging(requirement):
+    floor = _packaging_floor(requirement)[1:]
+    assert Requirement(requirement).specifier.contains(floor, prereleases=True)
+
+
+@pytest.mark.parametrize("requirement", EXCLUDING)
+def test_excluding_ranges_exclude_their_floor_per_packaging(requirement):
+    floor = _packaging_floor(requirement)[1:]
+    assert not Requirement(requirement).specifier.contains(floor, prereleases=True)
+
+
+@pytest.mark.parametrize("requirement", EXCLUDING)
+def test_a_floor_the_range_excludes_is_refused(requirement):
+    with pytest.raises(cft.FloorError):
+        cft.floor_tag(["starlette>=0.40", requirement])
+
+
+@pytest.mark.parametrize("requirement", UNREADABLE)
+def test_a_clause_that_cannot_be_compared_is_refused(requirement):
+    with pytest.raises(cft.FloorError):
+        cft.floor_tag(["starlette>=0.40", requirement])
+
+
 @pytest.mark.parametrize("deps", REFUSED)
 def test_refused_shapes(deps):
     with pytest.raises(cft.FloorError):
@@ -110,7 +163,8 @@ def test_names_that_only_share_a_prefix_are_not_common():
 
 
 def test_parametrize_lists_are_not_empty():
-    assert len(ACCEPTED) >= 10 and len(REFUSED) >= 11
+    assert len(ACCEPTED) >= 16 and len(REFUSED) >= 11
+    assert len(EXCLUDING) >= 10 and len(UNREADABLE) >= 2
 
 
 @pytest.mark.parametrize(

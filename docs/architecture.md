@@ -430,7 +430,8 @@ Core-specific methods (not on the VerdictStore ABC):
 - `test_common_floor_tag.py` (opensrm-nzs2.2) — `scripts/common_floor_tag.py`
   against `packaging`'s own parse of the real `pyproject.toml` and of PEP 508
   shapes (extras, markers, clause order), its refusals (no floor, two, `>`,
-  `==`, `~=`, a pre-release), and the workflows: both `ci.yml` jobs check
+  `==`, `~=`, a pre-release, and any range `packaging` says excludes its own
+  floor), and the workflows: both `ci.yml` jobs check
   common out at the floor step's tag, and the canary runs only on schedule and
   dispatch, against `main`, deselecting only the floor-equality guard.
 - `test_dependency_declarations.py` (opensrm-p3bm) — reads
