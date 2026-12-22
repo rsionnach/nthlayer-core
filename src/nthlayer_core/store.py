@@ -13,6 +13,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -295,6 +296,35 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 """
 
 
+
+# How long Store waits for the WAL switch when other connections hold the
+# database, and how often it tries [opensrm-gbuc].
+WAL_SWITCH_DEADLINE_SECONDS = 5.0
+WAL_SWITCH_RETRY_SECONDS = 0.02
+
+
+def _switch_to_wal(conn: sqlite3.Connection) -> None:
+    """Put the database in WAL mode, retrying while it is locked.
+
+    Switching a database that is not yet in WAL mode needs an exclusive lock.
+    When several connections open it at once, SQLite can answer "database is
+    locked" at once, without calling the busy handler, because waiting could
+    deadlock; busy_timeout does not cover it [opensrm-gbuc: 8 threads opening
+    a DELETE-mode database failed about 1 run in 6, with or without the
+    timeout set first]. A database already in WAL mode (any deployed core's;
+    the mode persists in the file) makes this a no-op. Any other error, or
+    the lock outlasting the deadline, is raised.
+    """
+    deadline = time.monotonic() + WAL_SWITCH_DEADLINE_SECONDS
+    while True:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) or time.monotonic() >= deadline:
+                raise
+        time.sleep(WAL_SWITCH_RETRY_SECONDS)
+
 class Store(VerdictStore):
     """Unified SQLite store for the core process.
 
@@ -315,9 +345,9 @@ class Store(VerdictStore):
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = sqlite3.connect(self.path, isolation_level=None)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA busy_timeout=5000")
+            _switch_to_wal(conn)
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA temp_store=MEMORY")
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
