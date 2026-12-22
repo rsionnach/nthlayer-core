@@ -28,7 +28,10 @@ nthlayer-core/
                   # run_server(host, port, insecure_no_auth) resolves
                   # auth, then uvicorn. GET /whoami; _stamped() sets
                   # recorded_by on stored verdicts, assessments, changes
-                  # and change freezes.
+                  # and change freezes; _principal_name() fills the
+                  # recorded_by columns of row-only writes (opensrm-gzbq).
+                  # A type "approval" verdict needs the operator role
+                  # (403 otherwise, D2 rule 1, opensrm-mleh).
                   # CloudEvents auto-detect (opensrm-saun.1.2): body
                   # with top-level specversion → unwrap envelope
                   # before validation; without → raw dict (back-compat;
@@ -62,7 +65,7 @@ nthlayer-core/
                   # decision_id, else the verdict id).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
-                  # 12-table schema v1.7.0, WAL mode.
+                  # 12-table schema v1.8.0, WAL mode.
   tests/          # Full HTTP API + store + retention test suite
   tests/smoke/    # Walks every module via pkgutil + asserts every
                   # __all__ resolves; asserts CLI on PATH + --help
@@ -227,7 +230,7 @@ Uses a lookup dict, not regex.
 
 - `GET /health` → `{"status": "ok"}` — liveness check.
 
-## Store (SQLite, v1.7.0 schema)
+## Store (SQLite, v1.8.0 schema)
 
 Unified SQLite store, **owned exclusively by the core process**.
 Workers and bench access via the HTTP API — never directly.
@@ -248,6 +251,20 @@ Workers and bench access via the HTTP API — never directly.
 | `relations` | One row per entry of a verdict's typed `relations` (`source_id`, `kind`, `target_id`, `target_kind`), indexed by target and kind; not joined to `verdicts`, so assessment targets are kept. Added in 1.6.0, which backfills it from stored verdicts (entries common's `Relation` refuses are skipped and logged as `core_relations_backfill_skipped`) [opensrm-gz58]. |
 | `changes` | Deploy and config changes (`id`, `service`, `environment`, `change_type`, `occurred_at`, `received_at`, `content`), indexed by `(service, occurred_at)`. `service` is the bare name (`normalize_service_ref`) and `occurred_at` fixed-width UTC text, so ref forms match and text order is instant order. Never pruned (spec: no retention in v1). Added in 1.7.0 by `_migrate` [opensrm-l6qh.2]. |
 | `schema_meta` | Schema version tracking. |
+
+**Who wrote a row with no body** [opensrm-gzbq, schema 1.8.0]. Verdicts,
+assessments, changes and change freezes carry core's `recorded_by` inside
+`content`. The rows with no content body carry it in nullable columns, added
+by `_migrate` with nothing to backfill (NULL: written before 1.8.0, or by a
+`Store` caller that named no principal): `cases.recorded_by` (create),
+`cases.lease_recorded_by` (who took the current lease, cleared with
+`lease_holder` on release, resolve and expiry), `cases.resolution_recorded_by`,
+`change_freezes.lifted_recorded_by` (beside the body's `lifted_by`),
+`heartbeats.recorded_by`, `suppressions.recorded_by` and
+`component_state.recorded_by`. The last is a column and never part of the
+`state` body, which goes back to the component as it sent it. Case, heartbeat
+and suppression reads serve the columns; component state and lifted freezes
+are stored only. Who released a lease is logged (`core_write`), not stored.
 
 ### Design decisions
 
@@ -446,6 +463,13 @@ Core-specific methods (not on the VerdictStore ABC):
   published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the
   column is added, old rows read as they did, other tables are untouched,
   re-opening and several stores opening at once are safe.
+- `test_recorded_by_columns.py` (opensrm-gzbq) — the 1.8.0 principal
+  columns: the upgrade of `tests/fixtures/released-5.0.0.sqlite3` (written
+  by the published 5.0.0 wheel with `make_released_db.py --all-tables`, a
+  row in every affected table) adds them as NULL and changes nothing else;
+  each write route records the token's principal (anonymous without
+  tokens, None from a direct `Store` call); a lease's principal clears with
+  its holder; component state's body comes back without it.
 - `test_api_suppressions.py` — TestPostSuppression (create,
   create_without_related_verdict, missing_*→422), TestGetSuppressions
   (query_all, filter_by_component, filter_by_time_range, empty_result,

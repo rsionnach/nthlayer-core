@@ -40,7 +40,7 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.7.0"
+SCHEMA_VERSION = "1.8.0"
 
 _log = structlog.get_logger(__name__)
 
@@ -151,6 +151,18 @@ MAX_COMPONENT_STATE_DEPTH = 512
 # comes from this fixed map, never from caller input.
 _ORDER_SQL = {"asc": "ASC", "desc": "DESC"}
 
+# The principal columns added in 1.8.0 (opensrm-gzbq), for _migrate. Fixed
+# names, never caller input, so interpolating them into DDL is safe.
+_RECORDED_BY_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("cases", "recorded_by"),
+    ("cases", "lease_recorded_by"),
+    ("cases", "resolution_recorded_by"),
+    ("change_freezes", "lifted_recorded_by"),
+    ("heartbeats", "recorded_by"),
+    ("component_state", "recorded_by"),
+    ("suppressions", "recorded_by"),
+)
+
 _SCHEMA = """
 -- Verdicts (v1.5: string IDs, JSON content)
 CREATE TABLE IF NOT EXISTS verdicts (
@@ -180,6 +192,10 @@ CREATE INDEX IF NOT EXISTS idx_assessments_service ON assessments(service, creat
 CREATE INDEX IF NOT EXISTS idx_assessments_kind ON assessments(kind, created_at);
 
 -- Cases (Bench domain model)
+-- The *recorded_by columns here and on change_freezes, heartbeats,
+-- component_state and suppressions hold the principal core authenticated for
+-- the write (opensrm-gzbq, schema 1.8.0): rows with no content body to stamp.
+-- NULL: written before 1.8.0, or by a Store caller that named none.
 CREATE TABLE IF NOT EXISTS cases (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -191,7 +207,10 @@ CREATE TABLE IF NOT EXISTS cases (
     briefing TEXT,
     lease_holder TEXT,
     lease_expires_at TEXT,
-    resolution_id TEXT
+    resolution_id TEXT,
+    recorded_by TEXT,
+    lease_recorded_by TEXT,
+    resolution_recorded_by TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_cases_state ON cases(state);
@@ -207,7 +226,8 @@ CREATE TABLE IF NOT EXISTS change_freezes (
     active_until TEXT NOT NULL,
     lifted_at TEXT,
     lifted_by TEXT,
-    content TEXT NOT NULL
+    content TEXT NOT NULL,
+    lifted_recorded_by TEXT
 );
 
 -- Heartbeats (component liveness)
@@ -216,18 +236,21 @@ CREATE TABLE IF NOT EXISTS heartbeats (
     instance_id TEXT NOT NULL,
     last_seen TEXT NOT NULL,
     state TEXT,
+    recorded_by TEXT,
     PRIMARY KEY (component, instance_id)
 );
 
 -- Component state (persistent across restarts). `state` is the whole body
--- a component PUT, as JSON. The three columns before it are what core
+-- a component PUT, as JSON; `recorded_by` (who PUT it) stays out of it, since
+-- the body is handed back to the component as sent. The three columns before it are what core
 -- stored up to 4.0.x: read for rows not written since, never written now.
 CREATE TABLE IF NOT EXISTS component_state (
     component TEXT PRIMARY KEY,
     last_cursor TEXT,
     hysteresis_state TEXT,
     dedup_cache TEXT,
-    state TEXT
+    state TEXT,
+    recorded_by TEXT
 );
 
 -- Suppression audit trail (CRUD deferred to P2-B.1; table created for forward compat)
@@ -237,7 +260,8 @@ CREATE TABLE IF NOT EXISTS suppressions (
     component TEXT NOT NULL,
     suppressed_verdict_id TEXT NOT NULL,
     reason TEXT NOT NULL,
-    related_verdict_id TEXT
+    related_verdict_id TEXT,
+    recorded_by TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_suppressions_component ON suppressions(component, suppressed_at);
@@ -333,6 +357,13 @@ class Store(VerdictStore):
             for statement in _CHANGES_DDL.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+            # 1.7.0 -> 1.8.0 (opensrm-gzbq): who wrote rows with no body.
+            # Nullable, nothing to backfill: core did not know before 5.0.0,
+            # and from 5.0.0 only its core_write log line did.
+            for table, column in _RECORDED_BY_COLUMNS:
+                columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if column not in columns:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     @staticmethod
     def _backfill_relations(conn: sqlite3.Connection) -> None:
@@ -1000,13 +1031,13 @@ class Store(VerdictStore):
 
     # -- Case operations --
 
-    def put_case(self, case: dict[str, Any]) -> str:
+    def put_case(self, case: dict[str, Any], *, recorded_by: str | None = None) -> str:
         cid = case["id"]
         with self.write_transaction() as conn:
             conn.execute(
                 """INSERT INTO cases (id, kind, priority, state, created_at,
-                   underlying_verdict, service, briefing)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   underlying_verdict, service, briefing, recorded_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     cid,
                     case["kind"],
@@ -1016,23 +1047,29 @@ class Store(VerdictStore):
                     case["underlying_verdict"],
                     case.get("service"),
                     case.get("briefing"),
+                    recorded_by,
                 ),
             )
         return cid
 
-    def acquire_lease(self, case_id: str, holder: str, expires_at: str) -> bool:
+    def acquire_lease(
+        self, case_id: str, holder: str, expires_at: str, *, recorded_by: str | None = None,
+    ) -> bool:
         """Atomic lease acquisition. Returns True if lease acquired.
 
         A lease can be acquired if the case is pending (no holder) or if
         the existing lease has expired (lease_expires_at <= now).
+        ``recorded_by`` (the principal that took it) is kept beside
+        ``lease_holder`` and cleared with it.
         """
         now = datetime.now(timezone.utc).isoformat()
         with self.write_transaction() as conn:
             result = conn.execute(
-                """UPDATE cases SET lease_holder = ?, lease_expires_at = ?, state = 'leased'
+                """UPDATE cases SET lease_holder = ?, lease_expires_at = ?,
+                   lease_recorded_by = ?, state = 'leased'
                    WHERE id = ? AND state IN ('pending', 'leased')
                    AND (lease_holder IS NULL OR lease_expires_at <= ?)""",
-                (holder, expires_at, case_id, now),
+                (holder, expires_at, recorded_by, case_id, now),
             )
             return result.rowcount > 0
 
@@ -1040,17 +1077,22 @@ class Store(VerdictStore):
         """Release a lease. Only releases if case is in 'leased' state. Returns True if released."""
         with self.write_transaction() as conn:
             result = conn.execute(
-                "UPDATE cases SET lease_holder = NULL, lease_expires_at = NULL, state = 'pending' WHERE id = ? AND state = 'leased'",
+                "UPDATE cases SET lease_holder = NULL, lease_expires_at = NULL, lease_recorded_by = NULL, "
+                "state = 'pending' WHERE id = ? AND state = 'leased'",
                 (case_id,),
             )
             return result.rowcount > 0
 
-    def resolve_case(self, case_id: str, resolution_id: str) -> bool:
+    def resolve_case(
+        self, case_id: str, resolution_id: str, *, recorded_by: str | None = None,
+    ) -> bool:
         """Resolve a case. Returns True if resolved, False if already resolved or not found."""
         with self.write_transaction() as conn:
             result = conn.execute(
-                "UPDATE cases SET state = 'resolved', resolution_id = ?, lease_holder = NULL, lease_expires_at = NULL WHERE id = ? AND state != 'resolved'",
-                (resolution_id, case_id),
+                "UPDATE cases SET state = 'resolved', resolution_id = ?, resolution_recorded_by = ?, "
+                "lease_holder = NULL, lease_expires_at = NULL, lease_recorded_by = NULL "
+                "WHERE id = ? AND state != 'resolved'",
+                (resolution_id, recorded_by, case_id),
             )
             return result.rowcount > 0
 
@@ -1071,6 +1113,7 @@ class Store(VerdictStore):
                 case["state"] = "pending"
                 case["lease_holder"] = None
                 case["lease_expires_at"] = None
+                case["lease_recorded_by"] = None
         return case
 
     def query_cases(
@@ -1121,13 +1164,20 @@ class Store(VerdictStore):
             )
         return freeze["name"]
 
-    def lift_change_freeze(self, name: str, lifted_by: str) -> bool:
-        """Lift a change freeze. Returns True if freeze existed and was not already lifted."""
+    def lift_change_freeze(
+        self, name: str, lifted_by: str, *, recorded_by: str | None = None,
+    ) -> bool:
+        """Lift a change freeze. Returns True if freeze existed and was not already lifted.
+
+        ``lifted_by`` is who the body names; ``recorded_by`` the principal core
+        authenticated, kept beside it as ``lifted_recorded_by``.
+        """
         now = datetime.now(timezone.utc).isoformat()
         with self.write_transaction() as conn:
             result = conn.execute(
-                "UPDATE change_freezes SET lifted_at = ?, lifted_by = ? WHERE name = ? AND lifted_at IS NULL",
-                (now, lifted_by, name),
+                "UPDATE change_freezes SET lifted_at = ?, lifted_by = ?, lifted_recorded_by = ? "
+                "WHERE name = ? AND lifted_at IS NULL",
+                (now, lifted_by, recorded_by, name),
             )
             return result.rowcount > 0
 
@@ -1143,13 +1193,17 @@ class Store(VerdictStore):
 
     # -- Heartbeat operations --
 
-    def put_heartbeat(self, component: str, instance_id: str, state: dict | None = None) -> None:
+    def put_heartbeat(
+        self, component: str, instance_id: str, state: dict | None = None, *,
+        recorded_by: str | None = None,
+    ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self.write_transaction() as conn:
             conn.execute(
-                """INSERT OR REPLACE INTO heartbeats (component, instance_id, last_seen, state)
-                   VALUES (?, ?, ?, ?)""",
-                (component, instance_id, now, json.dumps(state) if state else None),
+                """INSERT OR REPLACE INTO heartbeats
+                   (component, instance_id, last_seen, state, recorded_by)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (component, instance_id, now, json.dumps(state) if state else None, recorded_by),
             )
 
     def get_heartbeats(self) -> list[dict[str, Any]]:
@@ -1204,7 +1258,8 @@ class Store(VerdictStore):
 
     def put_suppression(self, component: str, reason: str, suppressed_verdict_id: str,
                         related_verdict_id: str | None = None,
-                        suppressed_at: str | None = None) -> int:
+                        suppressed_at: str | None = None, *,
+                        recorded_by: str | None = None) -> int:
         """Record a suppressed verdict with reason."""
         if suppressed_at is None:
             suppressed_at = datetime.now(timezone.utc).isoformat()
@@ -1212,9 +1267,11 @@ class Store(VerdictStore):
             suppressed_at = self._normalise_timestamp(suppressed_at)
         with self.write_transaction() as conn:
             cursor = conn.execute(
-                """INSERT INTO suppressions (suppressed_at, component, suppressed_verdict_id, reason, related_verdict_id)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (suppressed_at, component, suppressed_verdict_id, reason, related_verdict_id),
+                """INSERT INTO suppressions (suppressed_at, component, suppressed_verdict_id, reason,
+                   related_verdict_id, recorded_by)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (suppressed_at, component, suppressed_verdict_id, reason, related_verdict_id,
+                 recorded_by),
             )
             return cursor.lastrowid
 
@@ -1265,7 +1322,9 @@ class Store(VerdictStore):
 
     # -- Component state operations --
 
-    def put_component_state(self, component: str, state: dict[str, Any]) -> int:
+    def put_component_state(
+        self, component: str, state: dict[str, Any], *, recorded_by: str | None = None,
+    ) -> int:
         """Store a component's state, replacing what it stored before, and
         return the stored size in bytes.
 
@@ -1277,6 +1336,9 @@ class Store(VerdictStore):
         Infinity, a non-string key, a value JSON has no form for, text that
         is not valid Unicode such as a lone surrogate). A non-string key is
         refused because json.dumps would write the key 1 as "1".
+
+        ``recorded_by`` goes in its own column, never into the stored body:
+        get_component_state hands the body back to the component as sent.
         """
         if not isinstance(state, dict):
             raise InvalidComponentState(
@@ -1310,8 +1372,9 @@ class Store(VerdictStore):
             ) from exc
         with self.write_transaction() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO component_state (component, state) VALUES (?, ?)",
-                (component, encoded),
+                "INSERT OR REPLACE INTO component_state (component, state, recorded_by) "
+                "VALUES (?, ?, ?)",
+                (component, encoded, recorded_by),
             )
         return stored_bytes
 

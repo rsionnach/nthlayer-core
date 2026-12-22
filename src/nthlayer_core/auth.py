@@ -307,9 +307,9 @@ class AuthMiddleware:
 
     401 for a missing, malformed or unknown token; 403 when the caller's roles
     do not allow the method. In token mode every non-read request is logged
-    with its principal and status (``core_write``), which is the record of who wrote
-    rows that have no body to stamp ``recorded_by`` on (heartbeats, component
-    state, case leases and resolutions, freeze lifts, suppressions, reloads).
+    with its principal and status (``core_write``). Rows with no body to stamp
+    ``recorded_by`` on keep it in a column instead (opensrm-gzbq); the log is
+    still the only record of a manifest reload or a lease release.
     """
 
     def __init__(self, app: ASGIApp) -> None:

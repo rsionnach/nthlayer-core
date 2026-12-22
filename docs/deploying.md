@@ -246,10 +246,12 @@ core after editing it.
 - Core stamps the caller's principal as `recorded_by` on every verdict
   (outcome and override children included), assessment, change and change
   freeze it stores, replacing any `recorded_by` in the body and keeping
-  the body's own producer fields. Writes with no stored body (heartbeats,
-  component state, case leases and resolutions, freeze lifts,
-  suppressions, manifest reloads) are logged as `core_write` with the
-  principal.
+  the body's own producer fields. Rows with no stored body keep it in a
+  column (schema 1.8.0): cases (`recorded_by`, `lease_recorded_by`,
+  `resolution_recorded_by`), heartbeats and suppressions (`recorded_by`,
+  served on their reads), component state and freeze lifts (stored only).
+  Every write in token mode is also logged as `core_write` with the
+  principal and status, manifest reloads and lease releases included.
 
 Which mode core starts in:
 

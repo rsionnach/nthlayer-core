@@ -681,6 +681,25 @@ SCHEMAS: dict[str, dict] = {
                 "type": "string",
                 "description": "Verdict id bound when the case was resolved (resolved state only).",
             },
+            "recorded_by": {
+                "type": ["string", "null"],
+                "description": (
+                    "Principal core authenticated for POST /cases "
+                    "(opensrm-gzbq); null for a case created before "
+                    "schema 1.8.0. Set by core; a value in the body is ignored."
+                ),
+            },
+            "lease_recorded_by": {
+                "type": ["string", "null"],
+                "description": (
+                    "Principal that took the current lease, beside the "
+                    "``lease_holder`` the body named; cleared with it."
+                ),
+            },
+            "resolution_recorded_by": {
+                "type": ["string", "null"],
+                "description": "Principal that resolved the case; null before 1.8.0.",
+            },
             "lease": {
                 "oneOf": [
                     {"type": "null"},

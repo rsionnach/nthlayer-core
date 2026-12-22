@@ -1101,6 +1101,13 @@ SCHEMAS: dict[str, dict] = {
                 "type": "number",
                 "description": "Seconds since ``last_seen``, rounded to one decimal.",
             },
+            "recorded_by": {
+                "type": ["string", "null"],
+                "description": (
+                    "Principal core authenticated for the latest heartbeat "
+                    "(opensrm-gzbq); null for one stored before schema 1.8.0."
+                ),
+            },
         },
         "additionalProperties": True,
     },
@@ -1226,6 +1233,13 @@ SCHEMAS: dict[str, dict] = {
             "suppressed_verdict_id": {"type": "string"},
             "related_verdict_id": {"type": "string", "nullable": True},
             "suppressed_at": {"type": "string", "format": "date-time"},
+            "recorded_by": {
+                "type": ["string", "null"],
+                "description": (
+                    "Principal core authenticated for the POST (opensrm-gzbq); "
+                    "null for a row stored before schema 1.8.0."
+                ),
+            },
         },
         "additionalProperties": True,
     },
