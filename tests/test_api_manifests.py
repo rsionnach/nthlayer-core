@@ -4,6 +4,7 @@ import copy
 import time
 
 import pytest
+import structlog
 import yaml
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
@@ -983,3 +984,13 @@ class TestLegacyDependencyGuarantees:
     ):
         dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
         assert dep["slo"] == {"availability": availability}
+
+    async def test_a_dropped_value_is_logged_with_its_manifest(
+        self, client, catalogue, specs_dir
+    ):
+        with structlog.testing.capture_logs() as logs:
+            await self._served(client, catalogue, specs_dir, {"availability": 99.95})
+        dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
+        assert dropped
+        assert {(e["service"], e["dependency"], e["key"], e["value_type"])
+                for e in dropped} == {("legacy-pay", "ledger", "availability", "float")}

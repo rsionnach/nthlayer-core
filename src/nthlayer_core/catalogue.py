@@ -146,9 +146,10 @@ _DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
 }
 
 
-def _dependency_to_dict(d: Any) -> dict[str, Any]:
+def _dependency_to_dict(d: Any, service: str) -> dict[str, Any]:
     """One dependency: name, type and critical, plus ``slo`` with only the
-    guarantees the manifest sets, absent when it sets none."""
+    guarantees the manifest sets, absent when it sets none. *service* names
+    the owning manifest in the warning for a dropped value."""
     served: dict[str, Any] = {"name": d.name, "type": d.type, "critical": d.critical}
     if d.slo is None:
         return served
@@ -159,7 +160,8 @@ def _dependency_to_dict(d: Any) -> dict[str, Any]:
             continue
         if (isinstance(value, bool) or not isinstance(value, types)
                 or (key == "availability" and not 0 <= value <= 1)):
-            logger.warning("dependency_guarantee_dropped", dependency=d.name,
+            logger.warning("dependency_guarantee_dropped", service=service,
+                           dependency=d.name,
                            key=key, value_type=type(value).__name__)
             continue
         slo[key] = value
@@ -237,7 +239,8 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
     ]
 
     # Dependencies
-    result["dependencies"] = [_dependency_to_dict(d) for d in m.dependencies]
+    result["dependencies"] = [
+        _dependency_to_dict(d, m.name) for d in m.dependencies]
 
     # Contracts
     if m.contracts:
