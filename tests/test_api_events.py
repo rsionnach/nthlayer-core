@@ -79,8 +79,10 @@ class TestReading:
 
     async def test_no_rows_keeps_the_cursor(self, client, store):
         store.put_verdict(_verdict("v1"))
-        assert (await client.get("/events", params={"after": 1})).json() == {"events": [], "next": 1}
-        assert (await client.get("/events", params={"after": 9})).json() == {"events": [], "next": 9}
+        assert (await client.get("/events", params={"after": 1})).json() == {
+            "events": [], "next": 1, "last_seq": 1}
+        assert (await client.get("/events", params={"after": 9})).json() == {
+            "events": [], "next": 9, "last_seq": 1}
 
     async def test_kinds_repeated_or_comma_separated(self, client, store):
         store.put_verdict(_verdict("v1"))
@@ -164,7 +166,7 @@ class TestLongPoll:
         store.put_verdict(_verdict("v1"))
         started = time.monotonic()
         body = (await client.get("/events", params={"after": 1, "wait": 1})).json()
-        assert body == {"events": [], "next": 1}
+        assert body == {"events": [], "next": 1, "last_seq": 1}
         assert 0.9 <= time.monotonic() - started < 5
 
     async def test_a_write_by_another_store_is_seen_by_polling(self, client, store, monkeypatch):
@@ -191,7 +193,7 @@ class TestLongPoll:
         # Bounded, so an unclamped wait fails here rather than hanging.
         resp = await asyncio.wait_for(
             client.get("/events", params={"after": 1, "wait": 999}), timeout=5)
-        assert resp.json() == {"events": [], "next": 1}
+        assert resp.json() == {"events": [], "next": 1, "last_seq": 1}
 
 
 async def test_long_polls_attach_one_listener_per_store(client, store):
@@ -219,3 +221,35 @@ def test_a_waiter_on_a_closed_loop_does_not_break_notify():
     closed.close()
     waiters._waiters.add((closed, asyncio.Event()))
     waiters.notify()  # raises RuntimeError without the guard
+
+
+# -- opensrm-s11x: a cursor ahead of the feed --
+
+
+class TestLastSeq:
+    """Every answer carries ``last_seq``, the newest seq assigned, so a
+    consumer whose cursor is past it (a store restored from a backup) can
+    tell that from being caught up [opensrm-s11x]."""
+
+    async def test_it_is_the_newest_seq_of_any_kind(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        store.put_case(_case("c1"))
+        body = (await client.get("/events", params={"kinds": "verdict"})).json()
+        assert (_ids(body), body["next"], body["last_seq"]) == (["v1"], 1, 2)
+
+    async def test_an_empty_feed_is_zero(self, client):
+        assert (await client.get("/events")).json() == {"events": [], "next": 0, "last_seq": 0}
+
+    async def test_a_cursor_ahead_does_not_wait(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        started = time.monotonic()
+        body = (await client.get("/events", params={"after": 5, "wait": 10})).json()
+        assert body == {"events": [], "next": 5, "last_seq": 1}
+        assert time.monotonic() - started < 2
+
+    async def test_a_cursor_at_the_end_still_waits(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        started = time.monotonic()
+        body = (await client.get("/events", params={"after": 1, "wait": 1})).json()
+        assert body["last_seq"] == 1
+        assert time.monotonic() - started >= 0.9

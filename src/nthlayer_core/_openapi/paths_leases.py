@@ -14,8 +14,16 @@ _NAME = {
     "name": "name",
     "in": "path",
     "required": True,
-    "description": "The lease's name, for example a worker module's (``respond``).",
-    "schema": {"type": "string", "minLength": 1},
+    "description": (
+        "The lease's name, for example a worker module's (``respond``): at "
+        "most 256 characters (``invalid_parameter``, ``param`` ``name``; "
+        "opensrm-s11x), with no ``/``. A ``/``, even sent as ``%2F``, is "
+        "decoded before routing, so the request reaches no route and gets "
+        "the router's plain 404, not ``not_found`` (opensrm-lvbw). The names "
+        "``.`` and ``..`` reach no route either: a client normalises them "
+        "out of the path."
+    ),
+    "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^/]+$"},
 }
 
 _LEASE = {
@@ -48,7 +56,7 @@ _NOT_FOUND = {
 
 _HOLDER_422 = (
     "``missing_fields`` (``holder`` absent or blank) or ``invalid_parameter`` "
-    "(``holder`` over 256 characters)"
+    "(``holder`` or the ``name`` over 256 characters)"
 )
 
 SCHEMAS: dict[str, dict] = {"Lease": _LEASE}
@@ -165,6 +173,11 @@ PATHS: dict[str, dict] = {
                     "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Lease"}}},
                 },
                 "404": _NOT_FOUND,
+                "422": {
+                    "description": (
+                        "``invalid_parameter``: the ``name`` over 256 characters."),
+                    "content": _ERROR,
+                },
                 "500": {"description": "``internal_error``.", "content": _ERROR},
             },
         },
