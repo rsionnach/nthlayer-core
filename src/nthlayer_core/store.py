@@ -41,7 +41,7 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.9.0"
+SCHEMA_VERSION = "1.10.0"
 
 _log = structlog.get_logger(__name__)
 
@@ -81,6 +81,39 @@ CREATE TABLE IF NOT EXISTS changes (
 );
 CREATE INDEX IF NOT EXISTS idx_changes_service_occurred ON changes(service, occurred_at);
 """
+
+
+# The change feed [opensrm-8fn6, schema 1.10.0]: one row per verdict,
+# assessment and case write, in the write's own transaction, so ``seq`` is the
+# commit order and a cursor on it cannot skip a committed row the way a
+# created_at cursor can (workers-event-triggered-reconcilers.md, item 1).
+# AUTOINCREMENT, so a seq is never reused even after the newest row goes.
+_EVENTS_DDL = """
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    op TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_kind_seq ON events(kind, seq);
+"""
+
+EVENT_KINDS = ("verdict", "assessment", "case")
+EVENT_CREATED = "created"
+EVENT_UPDATED = "updated"
+
+
+def _now_key() -> str:
+    return utc_key(datetime.now(timezone.utc).isoformat())
+
+
+def _record_event(conn: sqlite3.Connection, kind: str, record_id: str, op: str) -> None:
+    """Append one feed row inside the caller's write transaction."""
+    conn.execute(
+        "INSERT INTO events (kind, record_id, op, at) VALUES (?, ?, ?, ?)",
+        (kind, record_id, op, _now_key()),
+    )
 
 
 class ChangeConflict(Exception):
@@ -435,7 +468,18 @@ class Store(VerdictStore):
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._local = threading.local()
+        self._event_listeners: list[Callable[[], None]] = []
+        self._seq_lock = threading.Lock()
+        self._notified_seq = 0
         self._init_schema()
+        self._notified_seq = self.last_seq()
+
+    def add_event_listener(self, listener: Callable[[], None]) -> None:
+        """Call ``listener`` after each commit that appended to the change
+        feed, on the committing thread; GET /events uses it to wake its
+        long-polls [opensrm-8fn6]. A listener that raises is logged, never
+        undoes the write."""
+        self._event_listeners.append(listener)
 
     def _get_conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -491,6 +535,17 @@ class Store(VerdictStore):
                 columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            # 1.9.0 -> 1.10.0 (opensrm-8fn6): the change feed. Created and
+            # backfilled in one transaction, so a cursor from 0 reads the
+            # history in order before any new write.
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
+            ).fetchone()
+            if exists is None:
+                for statement in _EVENTS_DDL.split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
+                self._backfill_events(conn)
             # 1.8.0 -> 1.9.0 (opensrm-urxy): the time columns hold _time_key's
             # UTC text. Once, from a store written before 1.9.0; a re-key is
             # idempotent anyway. Content is not touched.
@@ -518,6 +573,25 @@ class Store(VerdictStore):
                         f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
                         (keyed, row["rk"]),
                     )
+
+    @staticmethod
+    def _backfill_events(conn: sqlite3.Connection) -> None:
+        """One ``created`` row per verdict, assessment and case stored before
+        1.10.0, in created_at order (ties: verdicts, assessments, cases, then
+        rowid). Lifecycle changes made before 1.10.0 are not replayed: a
+        consumer reads a case's current state when it fetches it."""
+        rows = conn.execute(
+            "SELECT kind, record_id, at FROM ("
+            " SELECT 'verdict' AS kind, id AS record_id, created_at AS at, 0 AS k, rowid AS r"
+            " FROM verdicts"
+            " UNION ALL SELECT 'assessment', id, created_at, 1, rowid FROM assessments"
+            " UNION ALL SELECT 'case', id, created_at, 2, rowid FROM cases"
+            ") ORDER BY at, k, r"
+        ).fetchall()
+        conn.executemany(
+            "INSERT INTO events (kind, record_id, op, at) VALUES (?, ?, ?, ?)",
+            [(row["kind"], row["record_id"], EVENT_CREATED, row["at"]) for row in rows],
+        )
 
     @staticmethod
     def _backfill_relations(conn: sqlite3.Connection) -> None:
@@ -559,10 +633,40 @@ class Store(VerdictStore):
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
+            # Read after the caller's statements, never before: the first
+            # statement inside the lock is the caller's own (record_override's
+            # read, pinned by test_override_child). The lock is held, so no
+            # other writer moves the feed between this read and COMMIT.
+            seq = self._last_seq(conn)
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
+        with self._seq_lock:
+            changed = seq > self._notified_seq
+            if changed:
+                self._notified_seq = seq
+        if changed:
+            self._notify_event_listeners()
+
+    @staticmethod
+    def _last_seq(conn: sqlite3.Connection) -> int:
+        """The newest seq ever assigned, 0 before the first. sqlite_sequence
+        exists only once an AUTOINCREMENT table does: not yet in the
+        transaction that migrates a pre-1.10.0 store."""
+        try:
+            row = conn.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+        except sqlite3.OperationalError:
+            return 0
+        return 0 if row is None else row[0]
+
+    def _notify_event_listeners(self) -> None:
+        for listener in self._event_listeners:
+            try:
+                listener()
+            except Exception as exc:  # a waker must never fail a committed write
+                _log.warning("core_event_listener_failed", error=str(exc))
 
     # -- VerdictStore ABC implementation (opensrm-jmy.18 B0) --
     # These methods satisfy the VerdictStore interface nthlayer-common
@@ -734,6 +838,7 @@ class Store(VerdictStore):
         self._populate_lineage(conn, vid, parent_ids)
         for relation in relations:
             _insert_relation(conn, vid, relation)
+        _record_event(conn, "verdict", vid, EVENT_CREATED)
 
     def _populate_lineage(
         self, conn: sqlite3.Connection, descendant_id: str, parent_ids: list[str]
@@ -1115,6 +1220,7 @@ class Store(VerdictStore):
                 json.dumps(assessment),
             ),
         )
+        _record_event(conn, "assessment", assessment["id"], EVENT_CREATED)
 
     # -- Idempotent puts (opensrm-rmf9) --
 
@@ -1307,6 +1413,7 @@ class Store(VerdictStore):
                 recorded_by,
             ),
         )
+        _record_event(conn, "case", case["id"], EVENT_CREATED)
 
     def acquire_lease(
         self, case_id: str, holder: str, expires_at: str, *, recorded_by: str | None = None,
@@ -1327,7 +1434,10 @@ class Store(VerdictStore):
                    AND (lease_holder IS NULL OR lease_expires_at <= ?)""",
                 (holder, expires_at, recorded_by, case_id, now),
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False
+            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            return True
 
     def release_lease(self, case_id: str) -> bool:
         """Release a lease. Only releases if case is in 'leased' state. Returns True if released."""
@@ -1337,7 +1447,10 @@ class Store(VerdictStore):
                 "state = 'pending' WHERE id = ? AND state = 'leased'",
                 (case_id,),
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False
+            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            return True
 
     def resolve_case(
         self, case_id: str, resolution_id: str, *, recorded_by: str | None = None,
@@ -1350,7 +1463,36 @@ class Store(VerdictStore):
                 "WHERE id = ? AND state != 'resolved'",
                 (resolution_id, recorded_by, case_id),
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False
+            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            return True
+
+    # -- Change feed (opensrm-8fn6) --
+
+    def events_after(
+        self, after: int, *, kinds: tuple[str, ...] | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """The feed rows with seq > ``after``, oldest first, at most ``limit``;
+        ``kinds`` (a subset of EVENT_KINDS) narrows them. Each is
+        ``{seq, kind, id, op, at}``: a reference, so a consumer reads the
+        record through its own route and sees reads' derived view."""
+        sql = "SELECT seq, kind, record_id, op, at FROM events WHERE seq > ?"
+        params: list[Any] = [after]
+        if kinds:
+            sql += f" AND kind IN ({', '.join('?' for _ in kinds)})"
+            params.extend(kinds)
+        sql += " ORDER BY seq LIMIT ?"
+        params.append(limit)
+        rows = self._get_conn().execute(sql, params).fetchall()
+        return [
+            {"seq": r["seq"], "kind": r["kind"], "id": r["record_id"], "op": r["op"], "at": r["at"]}
+            for r in rows
+        ]
+
+    def last_seq(self) -> int:
+        """The newest seq assigned, 0 for an empty feed."""
+        return self._last_seq(self._get_conn())
 
     def get_case(self, case_id: str) -> dict[str, Any] | None:
         conn = self._get_conn()
