@@ -187,11 +187,11 @@ _TIME_KEY_COLUMNS = (
 )
 
 
-def _predates_time_keys(version: str | None) -> bool:
-    """Whether a store's recorded schema version is older than 1.9.0.
+def _predates(version: str | None, floor: tuple[int, int, int]) -> bool:
+    """Whether a store's recorded schema version is older than ``floor``.
 
     None (a new database, whose tables are empty) and anything that does not
-    read as X.Y.Z count as older: the re-key is idempotent, so running it
+    read as X.Y.Z count as older: each re-key is idempotent, so running it
     needlessly costs one scan and nothing else.
     """
     if version is None:
@@ -199,7 +199,33 @@ def _predates_time_keys(version: str | None) -> bool:
     parts = version.split(".")
     if len(parts) != 3 or not all(part.isdigit() for part in parts):
         return True
-    return tuple(int(part) for part in parts) < (1, 9, 0)
+    return tuple(int(part) for part in parts) < floor
+
+
+def _predates_time_keys(version: str | None) -> bool:
+    """Whether a store's recorded schema version is older than 1.9.0."""
+    return _predates(version, (1, 9, 0))
+
+
+# Named leases [opensrm-s85o, schema 1.10.0]: one holder per name, expiring
+# unless renewed (workers-event-triggered-reconcilers.md item 3). The times
+# are utc_key text from the server's clock, so text order is time order.
+_LEASES_DDL = """
+CREATE TABLE IF NOT EXISTS leases (
+    name TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    acquired_at TEXT NOT NULL,
+    renewed_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    recorded_by TEXT
+);
+"""
+
+LEASE_GRANTED = "granted"
+LEASE_RENEWED = "renewed"
+LEASE_HELD = "held"
+LEASE_RELEASED = "released"
+LEASE_NOT_FOUND = "not_found"
 
 
 # Store.put_*_once results [opensrm-rmf9].
@@ -546,6 +572,22 @@ class Store(VerdictStore):
                     if statement.strip():
                         conn.execute(statement)
                 self._backfill_events(conn)
+            # 1.9.0 -> 1.10.0 (opensrm-s85o): named leases, new; and a case
+            # lease's expiry as _time_key's UTC text, compared as such, where
+            # it was stored as sent: an offset other than +00:00 compared by
+            # its local text and granted a lease twice.
+            for statement in _LEASES_DDL.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            if _predates(self._stored_schema_version(conn), (1, 10, 0)):
+                rows = conn.execute(
+                    "SELECT id, lease_expires_at AS t FROM cases WHERE lease_expires_at IS NOT NULL"
+                ).fetchall()
+                for row in rows:
+                    keyed = _time_key(row["t"])
+                    if keyed != row["t"]:
+                        conn.execute(
+                            "UPDATE cases SET lease_expires_at = ? WHERE id = ?", (keyed, row["id"]))
             # 1.8.0 -> 1.9.0 (opensrm-urxy): the time columns hold _time_key's
             # UTC text. Once, from a store written before 1.9.0; a re-key is
             # idempotent anyway. Content is not touched.
@@ -1425,14 +1467,14 @@ class Store(VerdictStore):
         ``recorded_by`` (the principal that took it) is kept beside
         ``lease_holder`` and cleared with it.
         """
-        now = datetime.now(timezone.utc).isoformat()
+        now = _now_key()
         with self.write_transaction() as conn:
             result = conn.execute(
                 """UPDATE cases SET lease_holder = ?, lease_expires_at = ?,
                    lease_recorded_by = ?, state = 'leased'
                    WHERE id = ? AND state IN ('pending', 'leased')
                    AND (lease_holder IS NULL OR lease_expires_at <= ?)""",
-                (holder, expires_at, recorded_by, case_id, now),
+                (holder, _time_key(expires_at), recorded_by, case_id, now),
             )
             if result.rowcount == 0:
                 return False
@@ -1467,6 +1509,64 @@ class Store(VerdictStore):
                 return False
             _record_event(conn, "case", case_id, EVENT_UPDATED)
             return True
+
+    # -- Named leases (opensrm-s85o) --
+
+    def acquire_named_lease(
+        self, name: str, holder: str, ttl_seconds: int, *, recorded_by: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Take or renew the lease ``name`` for ``ttl_seconds`` from now.
+
+        One write transaction from the read to the write: LEASE_GRANTED when
+        no one holds it (none, or expired), LEASE_RENEWED when ``holder``
+        already does (``acquired_at`` kept), LEASE_HELD with the current row,
+        unchanged, when someone else does. Expiry is the server's clock plus
+        the TTL, so no caller's clock decides who holds a lease.
+        """
+        now = datetime.now(timezone.utc)
+        now_key = utc_key(now.isoformat())
+        expires_key = utc_key((now + timedelta(seconds=ttl_seconds)).isoformat())
+        with self.write_transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+            if row is not None and row["expires_at"] > now_key and row["holder"] != holder:
+                return LEASE_HELD, dict(row)
+            if row is not None and row["expires_at"] > now_key:
+                conn.execute(
+                    "UPDATE leases SET renewed_at = ?, expires_at = ?, recorded_by = ? WHERE name = ?",
+                    (now_key, expires_key, recorded_by, name),
+                )
+                result = LEASE_RENEWED
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO leases"
+                    " (name, holder, acquired_at, renewed_at, expires_at, recorded_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (name, holder, now_key, now_key, expires_key, recorded_by),
+                )
+                result = LEASE_GRANTED
+            stored = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+        return result, dict(stored)
+
+    def release_named_lease(self, name: str, holder: str) -> tuple[str, dict[str, Any] | None]:
+        """Give up the lease ``name``: LEASE_RELEASED when ``holder`` held it,
+        LEASE_HELD (with the row, unchanged) when someone else does,
+        LEASE_NOT_FOUND when no one does (none, or expired)."""
+        now_key = _now_key()
+        with self.write_transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+            if row is None or row["expires_at"] <= now_key:
+                return LEASE_NOT_FOUND, None
+            if row["holder"] != holder:
+                return LEASE_HELD, dict(row)
+            conn.execute("DELETE FROM leases WHERE name = ?", (name,))
+            return LEASE_RELEASED, None
+
+    def get_named_lease(self, name: str) -> dict[str, Any] | None:
+        """The lease ``name`` while someone holds it; None once it expired."""
+        row = self._get_conn().execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+        if row is None or row["expires_at"] <= _now_key():
+            return None
+        return dict(row)
 
     # -- Change feed (opensrm-8fn6) --
 
@@ -1506,8 +1606,11 @@ class Store(VerdictStore):
     def _apply_effective_state(case: dict[str, Any]) -> dict[str, Any]:
         """Compute effective state: expired leases revert to pending."""
         if case["state"] == "leased" and case.get("lease_expires_at"):
-            now = datetime.now(timezone.utc).isoformat()
-            if case["lease_expires_at"] <= now:
+            # Both sides utc_key text [opensrm-s85o]: acquire_lease keys the
+            # column and 1.10.0 re-keyed rows written before it. now is keyed
+            # too: a bare isoformat() drops the microseconds on a whole
+            # second, and "…00+00:00" sorts before "…00.000000+00:00".
+            if case["lease_expires_at"] <= _now_key():
                 case["state"] = "pending"
                 case["lease_holder"] = None
                 case["lease_expires_at"] = None

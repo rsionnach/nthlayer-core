@@ -118,8 +118,9 @@ def test_reopening_an_upgraded_database_changes_nothing(released_db):
     assert {table: _columns(released_db, table) for table in NEW_COLUMNS} == after_first
 
 
-# The time column of each table here that 1.9.0 re-keys [opensrm-urxy].
-_TIME_COLUMN = {"cases": "created_at", "suppressions": "suppressed_at"}
+# The time columns of each table here that 1.9.0 [opensrm-urxy] and 1.10.0
+# [opensrm-s85o: a case lease's expiry] re-key.
+_TIME_COLUMNS = {"cases": ("created_at", "lease_expires_at"), "suppressions": ("suppressed_at",)}
 
 
 def test_rows_written_before_the_upgrade_read_null_and_otherwise_unchanged(released_db):
@@ -136,15 +137,15 @@ def test_rows_written_before_the_upgrade_read_null_and_otherwise_unchanged(relea
     try:
         for table, added in NEW_COLUMNS.items():
             rows = [dict(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
-            # 1.9.0 also re-keys the time columns as UTC text [opensrm-urxy];
+            # 1.9.0 and 1.10.0 also re-key time columns as UTC text;
             # the expected value comes from datetime, not from the store.
             expected = []
             for old in before[table]:
                 row = {**old, **dict.fromkeys(added)}
-                column = _TIME_COLUMN.get(table)
-                if column is not None:
-                    row[column] = datetime.fromisoformat(old[column]).astimezone(
-                        timezone.utc).isoformat(timespec="microseconds")
+                for column in _TIME_COLUMNS.get(table, ()):
+                    if old[column] is not None:
+                        row[column] = datetime.fromisoformat(old[column]).astimezone(
+                            timezone.utc).isoformat(timespec="microseconds")
                 expected.append(row)
             assert rows == expected, table
     finally:

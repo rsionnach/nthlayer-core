@@ -25,6 +25,7 @@ from nthlayer_core._openapi import (
     paths_changes,
     paths_events,
     paths_health,
+    paths_leases,
     paths_other,
     paths_verdicts,
 )
@@ -36,6 +37,7 @@ _FRAGMENTS = [
     paths_assessments_cases,
     paths_changes,
     paths_events,
+    paths_leases,
     paths_other,
 ]
 

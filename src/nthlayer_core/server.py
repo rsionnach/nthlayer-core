@@ -62,6 +62,10 @@ from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
 from nthlayer_core.store import (
     COMPONENT_STATE_RESERVED_KEY,
     EVENT_KINDS,
+    LEASE_GRANTED,
+    LEASE_HELD,
+    LEASE_NOT_FOUND,
+    LEASE_RENEWED,
     OVERRIDE_CONFLICT,
     OVERRIDE_NOT_FOUND,
     OVERRIDE_NOT_OPEN,
@@ -1270,6 +1274,112 @@ async def delete_case_lease(request: Request) -> JSONResponse:
     return JSONResponse({"released": True}, status_code=200)
 
 
+# -- Named leases (opensrm-s85o) --
+
+# Longest a named lease may be taken for: a crashed holder frees the lease
+# within this, so a standby takes over within it (decision item 3).
+LEASE_TTL_CAP = 3600
+# Longest holder id accepted; a process identity, not free text.
+LEASE_HOLDER_MAX = 256
+
+
+def _lease_view(row: dict, status: str | None = None) -> dict:
+    view = {k: row[k] for k in ("name", "holder", "acquired_at", "renewed_at", "expires_at")}
+    if status is not None:
+        view["status"] = status
+    return view
+
+
+def _lease_held(row: dict) -> JSONResponse:
+    return JSONResponse(
+        {"error": "lease_held", "detail": {
+            "name": row["name"], "holder": row["holder"], "expires_at": row["expires_at"]}},
+        status_code=409,
+    )
+
+
+def _lease_holder_error(holder: object) -> JSONResponse | None:
+    if not isinstance(holder, str) or not holder.strip():
+        return JSONResponse(
+            {"error": "missing_fields", "detail": {"fields": ["holder"]}}, status_code=422)
+    if len(holder) > LEASE_HOLDER_MAX:
+        return JSONResponse(
+            {"error": "invalid_parameter", "detail": {
+                "param": "holder", "message": f"at most {LEASE_HOLDER_MAX} characters"}},
+            status_code=422,
+        )
+    return None
+
+
+async def post_lease(request: Request) -> JSONResponse:
+    """Take or renew the named lease for ``ttl_seconds`` from core's clock.
+
+    200 ``granted`` or ``renewed`` (the same holder again extends it), 409
+    ``lease_held`` naming the holder and its expiry when another holds it.
+    Any number of workers processes may ask; one holds each lease
+    (workers-event-triggered-reconcilers.md item 3)."""
+    name = request.path_params["name"]
+    body, err = await _parse_json_body(request)
+    if err:
+        return err
+    missing = [f for f in ("holder", "ttl_seconds") if body.get(f) in (None, "")]
+    if missing:
+        return JSONResponse(
+            {"error": "missing_fields", "detail": {"fields": missing}}, status_code=422)
+    holder = body["holder"]
+    err = _lease_holder_error(holder)
+    if err:
+        return err
+    ttl = body["ttl_seconds"]
+    if isinstance(ttl, bool) or not isinstance(ttl, int) or not 1 <= ttl <= LEASE_TTL_CAP:
+        return JSONResponse(
+            {"error": "invalid_parameter", "detail": {
+                "param": "ttl_seconds", "message": f"must be an integer from 1 to {LEASE_TTL_CAP}"}},
+            status_code=422,
+        )
+    try:
+        result, row = _get_store().acquire_named_lease(
+            name, holder, ttl, recorded_by=_principal_name(request))
+    except Exception as e:
+        return _store_error_response("post_lease", e, name=name)
+    if result == LEASE_HELD:
+        return _lease_held(row)
+    status = {LEASE_GRANTED: "granted", LEASE_RENEWED: "renewed"}[result]
+    return JSONResponse(_lease_view(row, status), status_code=200)
+
+
+async def delete_lease(request: Request) -> JSONResponse:
+    """Give up the named lease: only its holder may (``holder`` query
+    parameter). 200 released, 409 ``lease_held`` when another holds it, 404
+    when no one does."""
+    name = request.path_params["name"]
+    holder = request.query_params.get("holder")
+    err = _lease_holder_error(holder)
+    if err:
+        return err
+    try:
+        result, row = _get_store().release_named_lease(name, holder)
+    except Exception as e:
+        return _store_error_response("delete_lease", e, name=name)
+    if result == LEASE_NOT_FOUND:
+        return JSONResponse({"error": "not_found", "detail": {"name": name}}, status_code=404)
+    if result == LEASE_HELD:
+        return _lease_held(row)
+    return JSONResponse({"released": True, "name": name}, status_code=200)
+
+
+async def get_lease(request: Request) -> JSONResponse:
+    """The named lease while someone holds it; 404 once it expired."""
+    name = request.path_params["name"]
+    try:
+        row = _get_store().get_named_lease(name)
+    except Exception as e:
+        return _store_error_response("get_lease", e, name=name)
+    if row is None:
+        return JSONResponse({"error": "not_found", "detail": {"name": name}}, status_code=404)
+    return JSONResponse(_lease_view(row), status_code=200)
+
+
 async def put_case_resolve(request: Request) -> JSONResponse:
     """Resolve a case with a resolution verdict."""
     cid = request.path_params["case_id"]
@@ -1572,6 +1682,10 @@ routes = [
     Route("/changes", get_changes, methods=["GET"]),
     # Change feed
     Route("/events", get_events, methods=["GET"]),
+    # Named leases
+    Route("/leases/{name}", post_lease, methods=["POST"]),
+    Route("/leases/{name}", delete_lease, methods=["DELETE"]),
+    Route("/leases/{name}", get_lease, methods=["GET"]),
     # Cases
     Route("/cases", post_case, methods=["POST"]),
     Route("/cases", get_cases, methods=["GET"]),
