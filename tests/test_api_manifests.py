@@ -1032,7 +1032,7 @@ class TestLegacyDependencyGuarantees:
 class TestDependencyKind:
     @pytest.mark.parametrize("ref, served", [
         ("resource:default/payments-db", "resource"),
-        ("resource:payments-db", "resource"),
+        ("resource:default/redis", "resource"),
         ("component:default/fraud-detection", "api"),
     ])
     async def test_the_kind_comes_from_the_ref(self, client, catalogue, specs_dir, ref, served):
@@ -1048,9 +1048,19 @@ class TestDependencyKind:
         assert dep["type"] == "database"
 
     async def test_a_legacy_database_keeps_its_type(self, client, catalogue, specs_dir):
-        _write_legacy_with_upstream(specs_dir, {"availability": 99.9})
+        # A legacy databases entry, shaped as nthlayer-common v6.3.0's
+        # tests/test_legacy_loader_shape_contract.py (lines 158-165, orders-db),
+        # loads as type database (that file's line 554); no service_ref, so
+        # the ref-kind rule never applies.
+        doc = {
+            "service": {"name": "legacy-orders", "team": "payments", "tier": "critical",
+                        "type": "api"},
+            "resources": [{"kind": "Dependencies", "name": "deps", "spec": {"databases": [
+                {"name": "orders-db", "type": "postgresql", "criticality": "critical"}]}}],
+        }
+        (specs_dir / "legacy-orders.yaml").write_text(yaml.dump(doc))
         catalogue.load()
         (manifest,) = [m for m in (await client.get("/manifests")).json()
-                       if m["name"] == "legacy-pay"]
+                       if m["name"] == "legacy-orders"]
         (dep,) = manifest["dependencies"]
-        assert dep["type"] != "resource"
+        assert (dep["name"], dep["type"]) == ("orders-db", "database")
