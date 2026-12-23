@@ -73,6 +73,15 @@ def _case(cid: str = "case-1", *, at: datetime = T0) -> dict:
             "created_at": at.isoformat(), "underlying_verdict": "v1"}
 
 
+def _stored_version(path: Path) -> str:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0]
+    finally:
+        conn.close()
+
+
 def _feed(store: Store) -> list[tuple[str, str, str]]:
     return [(e["kind"], e["id"], e["op"]) for e in store.events_after(0, limit=1000)]
 
@@ -205,6 +214,13 @@ class TestListeners:
         assert store.last_seq() == 1
 
 
+# Stores rolled back to a release before the feed and written to there
+# (tests/fixtures/make_rolled_back_db.py), with the schema version each
+# release records: 5.0.0's 1.7.0, and 5.2.0's 1.9.0, the newest before 1.10.0.
+ROLLED_BACK = [("rolled-back-5.0.0.sqlite3", "1.7.0"), ("rolled-back-5.2.0.sqlite3", "1.9.0")]
+assert len(ROLLED_BACK) == 2
+
+
 class TestBackfill:
     def test_a_pre_1_10_store_is_backfilled_in_created_at_order(self, tmp_path):
         path = tmp_path / "old.db"
@@ -290,16 +306,18 @@ class TestBackfill:
         finally:
             reopened.close()
 
-    def test_rows_written_after_a_rollback_enter_the_feed(self, tmp_path):
-        """A store with the feed, rolled back to released core 5.0.0 and
-        written to there (tests/fixtures/make_rolled_back_db.py): 5.0.0
-        recorded schema 1.7.0 and wrote case-during and the case rb-shared
-        with no feed row. The re-upgrade appends a created row for each,
+    @pytest.mark.parametrize("fixture, recorded", ROLLED_BACK)
+    def test_rows_written_after_a_rollback_enter_the_feed(self, tmp_path, fixture, recorded):
+        """A store with the feed, rolled back to a released core from before
+        it and written to there (ROLLED_BACK): the release recorded its own
+        schema version and wrote case-during and the case rb-shared with no
+        feed row. The re-upgrade appends a created row for each,
         after the rows the feed already had, in created_at order, and only
         once [opensrm-s11x]. rb-shared is also an assessment with a feed
         row, so the case is found missing by kind and id, not by id."""
         path = tmp_path / "rolled-back.db"
-        shutil.copy(Path(__file__).parent / "fixtures" / "rolled-back-5.0.0.sqlite3", path)
+        shutil.copy(Path(__file__).parent / "fixtures" / fixture, path)
+        assert _stored_version(path) == recorded
         reopened = Store(path)
         try:
             assert _feed(reopened) == [
@@ -317,14 +335,16 @@ class TestBackfill:
         finally:
             again.close()
 
-    def test_a_second_rollback_backfills_nothing_twice(self, tmp_path):
+    @pytest.mark.parametrize("fixture, recorded", ROLLED_BACK)
+    def test_a_second_rollback_backfills_nothing_twice(self, tmp_path, fixture, recorded):
         """Rolled back again with nothing written there: the version predates
         1.10.0 once more, so the backfill runs, and finds every record fed."""
         path = tmp_path / "rolled-back.db"
-        shutil.copy(Path(__file__).parent / "fixtures" / "rolled-back-5.0.0.sqlite3", path)
+        shutil.copy(Path(__file__).parent / "fixtures" / fixture, path)
+        assert _stored_version(path) == recorded
         Store(path).close()
         conn = sqlite3.connect(path)
-        conn.execute("UPDATE schema_meta SET value = '1.7.0' WHERE key = 'schema_version'")
+        conn.execute("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'", (recorded,))
         conn.commit()
         conn.close()
         again = Store(path)

@@ -21,10 +21,15 @@ opens a copy of the file this writes. Two stages, each with a different core:
    then copy the file to tests/fixtures/rolled-back-5.0.0.sqlite3. The
    extension is .sqlite3 because .gitignore excludes *.db.
 
+   Run both stages again with nthlayer-core==5.2.0 for
+   rolled-back-5.2.0.sqlite3: 5.2.0 is the last release before the feed
+   and records schema 1.9.0, the newest version the backfill must treat as
+   older than 1.10.0.
+
 The file holds case-before and the assessment rb-shared (written with the
 feed, one feed row each), and case-during and the case rb-shared (written by
-5.0.0, case-during leased there: no feed row at all), and records schema
-version 1.7.0, 5.0.0's. The shared id is in two kinds, so the backfill has to
+the release, case-during leased there: no feed row at all), and records the
+release's schema version: 1.7.0 for 5.0.0, 1.9.0 for 5.2.0. The shared id is in two kinds, so the backfill has to
 key on kind and id, not on id alone.
 """
 from __future__ import annotations
