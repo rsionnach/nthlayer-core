@@ -4,6 +4,7 @@ import copy
 import time
 
 import pytest
+import structlog
 import yaml
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
@@ -821,3 +822,189 @@ class TestPointerAndSourceSchema:
         served = (await client.get("/manifests/payment-api")).json()
         slos = [{**served["slos"][0], key: ["x"]}]
         assert list(_manifest_validator().iter_errors({**served, "slos": slos}))
+
+
+# -- Dependency guarantees [opensrm-sxur] --
+
+# The v2 dependency entry from opensrm spec/v2/examples/service-manifest-full.yaml
+# (§7: expected_availability is a Ratio, expected_latency_p99 a Duration).
+_FULL_EXAMPLE_DEPENDENCY = {
+    "service": "component:default/fraud-detection",
+    "contract_ref": "contract:fraud/fraud-check-api",
+    "expected_availability": 0.995,
+    "expected_latency_p99": "100ms",
+    "fallback": {"type": "graceful_degradation",
+                 "description": "Proceed with reduced fraud confidence"},
+}
+
+
+def _write_v2_with_dependencies(specs_dir, name, dependencies):
+    spec = {
+        "apiVersion": "opensrm.nthlayer.io/v2",
+        "kind": "ServiceManifest",
+        "metadata": {"name": name, "labels": {"tier": "critical"}},
+        "spec": {
+            "owner": {"group": "group:default/payments"},
+            "service": {"name": name, "type": "api"},
+            "slo": [],
+            "dependencies": dependencies,
+        },
+    }
+    (specs_dir / f"{name}.yaml").write_text(yaml.dump(spec))
+
+
+async def _dependencies(client, catalogue, specs_dir, dependencies):
+    _write_v2_with_dependencies(specs_dir, "checkout-v2", dependencies)
+    catalogue.load()
+    served = (await client.get("/manifests/checkout-v2")).json()
+    validator = Draft202012Validator(
+        {"$ref": "#/components/schemas/Manifest", "components": OPENAPI["components"]})
+    assert not list(validator.iter_errors(served))
+    return served["dependencies"]
+
+
+class TestDependencyGuarantees:
+    async def test_the_expected_guarantees_are_served(self, client, catalogue, specs_dir):
+        (dep,) = await _dependencies(client, catalogue, specs_dir, [_FULL_EXAMPLE_DEPENDENCY])
+        assert dep["name"] == "fraud-detection"
+        assert dep["slo"] == {"availability": 0.995, "latency_p99": "100ms"}
+
+    @pytest.mark.parametrize("key, served", [
+        ("expected_availability", {"availability": 0.995}),
+        ("expected_latency_p99", {"latency_p99": "100ms"}),
+    ])
+    async def test_only_the_guarantees_set_are_served(
+        self, client, catalogue, specs_dir, key, served
+    ):
+        dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"],
+               key: _FULL_EXAMPLE_DEPENDENCY[key]}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert got["slo"] == served
+
+    async def test_no_guarantee_serves_no_slo(self, client, catalogue, specs_dir):
+        dep = {"service": "resource:default/payments-db"}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert "slo" not in got
+        assert set(got) == {"name", "type", "critical"}
+
+    async def test_the_served_shape_is_what_correlate_reads(self, client, catalogue, specs_dir):
+        # workers correlate/worker.py reads dep.get("slo", {}) and its
+        # "availability" (compared with 1 - errors/requests) and
+        # "latency_p99" (parsed as "<n>ms").
+        (dep,) = await _dependencies(client, catalogue, specs_dir, [_FULL_EXAMPLE_DEPENDENCY])
+        slo = dep.get("slo", {})
+        assert 0 < slo.get("availability") <= 1
+        assert slo.get("latency_p99").endswith("ms")
+
+    @pytest.mark.parametrize("missing", ["name", "type", "critical"])
+    def test_the_schema_requires_name_type_and_critical(self, missing):
+        dep_schema = OPENAPI["components"]["schemas"]["Manifest"]["properties"][
+            "dependencies"]["items"]
+        item = {"name": "fraud-detection", "type": "api", "critical": False}
+        assert not list(Draft202012Validator(dep_schema).iter_errors(item))
+        del item[missing]
+        assert list(Draft202012Validator(dep_schema).iter_errors(item))
+
+    @pytest.mark.parametrize("slo", [
+        pytest.param({}, id="empty"),
+        pytest.param({"availability": "0.995"}, id="availability-not-a-number"),
+        pytest.param({"latency_p99": 100}, id="latency-not-a-string"),
+        pytest.param({"availability": 99.95}, id="availability-a-percentage"),
+        pytest.param({"availability": -0.5}, id="availability-negative"),
+        pytest.param({"availability": True}, id="availability-a-boolean"),
+        pytest.param({"throughput": "100rps"}, id="throughput-not-served"),
+        pytest.param({"availability": 0.995, "expected_availability": 0.995}, id="unknown-key"),
+    ])
+    def test_the_schema_refuses_a_malformed_slo(self, slo):
+        dep_schema = OPENAPI["components"]["schemas"]["Manifest"]["properties"][
+            "dependencies"]["items"]
+        item = {"name": "fraud-detection", "type": "api", "critical": False, "slo": slo}
+        assert list(Draft202012Validator(dep_schema).iter_errors(item))
+
+    @pytest.mark.parametrize("latency", [
+        pytest.param(200, id="int"),
+        pytest.param(0.2, id="float"),
+        pytest.param(True, id="bool"),
+        pytest.param(["100ms"], id="list"),
+    ])
+    async def test_a_non_string_latency_is_not_served(
+        self, client, catalogue, specs_dir, latency
+    ):
+        # common's v2 parser does not type-check expected_latency_p99, so a
+        # manifest can load with one; the served body must still validate
+        # (asserted in _dependencies) and keep the availability it set.
+        dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"],
+               "expected_availability": 0.995, "expected_latency_p99": latency}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert got["slo"] == {"availability": 0.995}
+
+    async def test_only_a_wrong_typed_latency_serves_no_slo(
+        self, client, catalogue, specs_dir
+    ):
+        dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"], "expected_latency_p99": 200}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert "slo" not in got
+
+
+# The legacy format's Dependencies resource with an upstream entry's slo,
+# shaped as nthlayer-common v6.3.0's tests/test_legacy_loader_shape_contract.py
+# (lines 154-171: upstream payment-api, criticality high, slo availability
+# 99.9 / latency_p99 200ms). common's _legacy_dependency_slo reads that slo
+# unchecked, and its availability is a percentage.
+def _write_legacy_with_upstream(specs_dir, slo):
+    doc = {
+        "service": {"name": "legacy-pay", "team": "payments", "tier": "critical",
+                    "type": "api"},
+        "resources": [{"kind": "Dependencies", "name": "upstream",
+                       "spec": {"upstream": [{"name": "ledger", "criticality": "high",
+                                              "slo": slo}]}}],
+    }
+    (specs_dir / "legacy-pay.yaml").write_text(yaml.dump(doc))
+
+
+class TestLegacyDependencyGuarantees:
+    async def _served(self, client, catalogue, specs_dir, slo):
+        _write_legacy_with_upstream(specs_dir, slo)
+        catalogue.load()
+        listing = await client.get("/manifests")
+        assert listing.status_code == 200
+        (manifest,) = [m for m in listing.json() if m["name"] == "legacy-pay"]
+        validator = Draft202012Validator(
+            {"$ref": "#/components/schemas/Manifest", "components": OPENAPI["components"]})
+        assert not list(validator.iter_errors(manifest))
+        (dep,) = manifest["dependencies"]
+        return dep
+
+    async def test_a_percentage_availability_is_not_served(self, client, catalogue, specs_dir):
+        dep = await self._served(client, catalogue, specs_dir,
+                                 {"availability": 99.95, "latency_p99": "200ms"})
+        assert dep["slo"] == {"latency_p99": "200ms"}
+
+    @pytest.mark.parametrize("availability", [
+        pytest.param(float("nan"), id="nan"),
+        pytest.param(float("inf"), id="inf"),
+        pytest.param(-0.5, id="negative"),
+        pytest.param(True, id="boolean"),
+    ])
+    async def test_a_non_ratio_availability_does_not_break_the_listing(
+        self, client, catalogue, specs_dir, availability
+    ):
+        dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
+        assert "slo" not in dep
+
+    @pytest.mark.parametrize("availability", [0, 0.999, 1])
+    async def test_a_ratio_availability_is_served(
+        self, client, catalogue, specs_dir, availability
+    ):
+        dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
+        assert dep["slo"] == {"availability": availability}
+
+    async def test_a_dropped_value_is_logged_with_its_manifest(
+        self, client, catalogue, specs_dir
+    ):
+        with structlog.testing.capture_logs() as logs:
+            await self._served(client, catalogue, specs_dir, {"availability": 99.95})
+        dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
+        assert dropped
+        assert {(e["service"], e["dependency"], e["key"], e["value_type"])
+                for e in dropped} == {("legacy-pay", "ledger", "availability", "float")}

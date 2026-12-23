@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import structlog
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from nthlayer_common.manifest import (
     load_manifest,
     threshold_to_v2_entry,
 )
-from nthlayer_common.manifest.models import ReliabilityManifest
+from nthlayer_common.manifest.models import Dependency, ReliabilityManifest
 
 logger = structlog.get_logger()
 
@@ -128,6 +129,58 @@ class ManifestCatalogue:
             return None
 
 
+# A dependency's expected guarantees, as the parser holds them (v2
+# expected_availability / expected_latency_p99 map to slo.availability /
+# slo.latency_p99), each with the JSON type the OpenAPI item declares.
+# workers' correlate compares trace edges against them [opensrm-sxur].
+# DependencySLO.throughput is not served: no parser in common sets it.
+# common's v2 parser checks availability as a Ratio but not latency_p99,
+# and the legacy loader checks neither (its availability is a percentage,
+# 99.95), so a value of the wrong type, or an availability that is not a
+# finite 0-1 ratio, is dropped (and logged) rather than served: against
+# the schema, correlate would raise on it, and a percentage compared with
+# an observed ratio would flag every edge. A NaN would also fail the JSON
+# encoding of the whole /manifests list.
+_DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
+    "availability": (int, float),
+    "latency_p99": (str,),
+}
+
+
+def _is_servable(key: str, value: object) -> bool:
+    """Whether a guarantee value may be served: the JSON type the OpenAPI
+    item declares for *key* (a bool is not a number here), and, for
+    availability, a finite ratio from 0 to 1."""
+    if isinstance(value, bool) or not isinstance(value, _DEPENDENCY_SLO_TYPES[key]):
+        return False
+    if key == "availability":
+        return math.isfinite(value) and 0 <= value <= 1
+    return True
+
+
+def _dependency_to_dict(d: Dependency, service: str) -> dict[str, Any]:
+    """One dependency: name, type and critical, plus ``slo`` with only the
+    guarantees the manifest sets, absent when it sets none. *service* names
+    the owning manifest in the warning for a dropped value."""
+    served: dict[str, Any] = {"name": d.name, "type": d.type, "critical": d.critical}
+    if d.slo is None:
+        return served
+    slo: dict[str, Any] = {}
+    for key in _DEPENDENCY_SLO_TYPES:
+        value = getattr(d.slo, key)
+        if value is None:
+            continue
+        if not _is_servable(key, value):
+            logger.warning("dependency_guarantee_dropped", service=service,
+                           dependency=d.name, key=key,
+                           value_type=type(value).__name__)
+            continue
+        slo[key] = value
+    if slo:
+        served["slo"] = slo
+    return served
+
+
 def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
     """Convert a ReliabilityManifest to a JSON-serialisable dict for the API."""
     result: dict[str, Any] = {
@@ -198,13 +251,7 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
 
     # Dependencies
     result["dependencies"] = [
-        {
-            "name": d.name,
-            "type": d.type,
-            "critical": d.critical,
-        }
-        for d in m.dependencies
-    ]
+        _dependency_to_dict(d, m.name) for d in m.dependencies]
 
     # Contracts
     if m.contracts:
