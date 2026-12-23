@@ -147,11 +147,14 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
     # The owner's own pointers: v2 keeps them in the opensrm.nthlayer.io/runbook
     # and /documentation annotations, srm/v1 in spec.ownership; common's
     # parsers map both to Ownership. Only the keys set, and no ownership key
-    # when neither is [opensrm-tko8.3].
+    # when neither is [opensrm-tko8.3]. A string only: the legacy loader copies
+    # service.runbook_url untyped, where the v2 parser refuses a non-string.
     pointers = {
         key: value
         for key in ("runbook", "documentation")
-        if m.ownership is not None and (value := getattr(m.ownership, key))
+        if m.ownership is not None
+        and isinstance(value := getattr(m.ownership, key), str)
+        and value
     }
     if pointers:
         result["ownership"] = pointers

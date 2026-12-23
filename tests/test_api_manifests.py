@@ -727,6 +727,30 @@ class TestOwnerPointers:
         assert "ownership" not in served
 
 
+class TestLegacyRunbook:
+    """The legacy format's service.runbook_url, the one pointer source common
+    does not type-check (nthlayer-common parser/loader.py, _extract_ownership:
+    ``runbook=service_data.get("runbook_url")``)."""
+
+    def _write_legacy(self, specs_dir, runbook_url):
+        service = {"name": "legacy-svc", "team": "payments", "tier": "critical",
+                   "type": "api", "runbook_url": runbook_url}
+        (specs_dir / "legacy-svc.yaml").write_text(yaml.dump({"service": service}))
+
+    async def test_a_string_runbook_url_is_served(self, client, catalogue, specs_dir):
+        self._write_legacy(specs_dir, "https://wiki.example.com/legacy-svc")
+        catalogue.load()
+        served = (await client.get("/manifests/legacy-svc")).json()
+        assert served["ownership"] == {"runbook": "https://wiki.example.com/legacy-svc"}
+
+    async def test_a_non_string_runbook_url_is_not_served(self, client, catalogue, specs_dir):
+        self._write_legacy(specs_dir, 12345)
+        catalogue.load()
+        served = (await client.get("/manifests/legacy-svc")).json()
+        assert "ownership" not in served
+        assert not list(_manifest_validator().iter_errors(served))
+
+
 class TestRatioSources:
     async def test_good_over_total_serves_both_and_no_bad(self, client, catalogue, specs_dir):
         _write_v2_service(specs_dir, "good-total", slos=[
