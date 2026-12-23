@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.4.0](https://github.com/rsionnach/nthlayer-core/compare/v5.3.0...v5.4.0) (2026-12-23)
+
+
+### Features
+
+* /manifests serves owner pointers and ratio sources · opensrm-7vqd ([8664d03](https://github.com/rsionnach/nthlayer-core/commit/8664d030d0751d6d048a4cf3e920b7d50e58dafa))
+
+
+### Code Refactoring
+
+* advisory tidy-ups · opensrm-7vqd ([eae50ec](https://github.com/rsionnach/nthlayer-core/commit/eae50ec0fe2c12dcd729ff881d3fe79264443697))
+
 ## [5.3.0](https://github.com/rsionnach/nthlayer-core/compare/v5.2.0...v5.3.0) (2026-12-23)
 
 
