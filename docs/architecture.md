@@ -239,7 +239,7 @@ Uses a lookup dict, not regex.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `GET` | `/manifests` | list of all loaded manifests as dicts (name, team, tier, type, namespace, source_format, slos, dependencies, contracts). |
+| `GET` | `/manifests` | list of all loaded manifests as dicts (name, team, tier, type, namespace, source_format, slos, judgment_thresholds, dependencies, contracts, and `ownership` `{runbook, documentation}` when the manifest names either). Each SLO carries `indicator_query` and a ratio SLO's `good_query` / `total_query` / `bad_query` when the parser set them [opensrm-tko8.3, opensrm-hyfe]. |
 | `GET` | `/manifests/{service_name}` | single manifest dict \| 404 not_found. |
 | `POST` | `/manifests/-/reload` | 200 `{changed: [...], total: N}` — triggers `catalogue.poll()`, returns changed service names and new total count. |
 

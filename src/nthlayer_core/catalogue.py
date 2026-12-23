@@ -144,6 +144,20 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
     if m.labels:
         result["labels"] = m.labels
 
+    # The owner's own pointers: v2 keeps them in the opensrm.nthlayer.io/runbook
+    # and /documentation annotations, srm/v1 in spec.ownership; common's
+    # parsers map both to Ownership. Only the keys set, and no ownership key
+    # when neither is [opensrm-tko8.3]. A string only: the legacy loader copies
+    # service.runbook_url untyped, where the v2 parser refuses a non-string.
+    pointers: dict[str, str] = {}
+    if m.ownership is not None:
+        for key in ("runbook", "documentation"):
+            value = getattr(m.ownership, key)
+            if isinstance(value, str) and value:
+                pointers[key] = value
+    if pointers:
+        result["ownership"] = pointers
+
     # SLOs
     result["slos"] = []
     for slo in m.slos:
@@ -157,6 +171,15 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
             slo_dict["judgment_type"] = slo.judgment_type
         if slo.indicator_query:
             slo_dict["indicator_query"] = slo.indicator_query
+        # The ratio's own sources (an OpenSLO ratioMetric's good or bad over
+        # total), so a consumer reading core need not re-derive them from
+        # indicator_query; bad + total leaves indicator_query unset
+        # (opensrm-zo0o). Each omitted when the parser set none
+        # [opensrm-hyfe].
+        for key in ("good_query", "total_query", "bad_query"):
+            query = getattr(slo, key)
+            if query:
+                slo_dict[key] = query
         if slo.description:
             slo_dict["description"] = slo.description
         result["slos"].append(slo_dict)
