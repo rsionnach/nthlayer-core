@@ -12,9 +12,13 @@ Outcome resolution writes a NEW verdict naming the original by an
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
+import threading
+import time
+import weakref
 from datetime import datetime, timezone
 
 import structlog
@@ -57,6 +61,7 @@ from nthlayer_core.auth import (
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
 from nthlayer_core.store import (
     COMPONENT_STATE_RESERVED_KEY,
+    EVENT_KINDS,
     OVERRIDE_CONFLICT,
     OVERRIDE_NOT_FOUND,
     OVERRIDE_NOT_OPEN,
@@ -986,6 +991,136 @@ async def get_changes(request: Request) -> JSONResponse:
     })
 
 
+# -- Change feed (opensrm-8fn6) --
+
+# Longest a GET /events long-poll waits; larger waits are clamped, as limit
+# is. Long enough to make an idle consumer cheap, short enough for proxies.
+EVENTS_WAIT_CAP = 30
+# While waiting, re-read at least this often: a commit the in-process waker
+# did not hear about (another Store on the same file) is still seen.
+EVENTS_POLL_SECONDS = 1.0
+
+
+class _FeedWaiters:
+    """Wakes GET /events long-polls when a commit moves the feed.
+
+    The store calls ``notify`` on the committing thread, so each waiter is
+    woken through its own loop's ``call_soon_threadsafe``."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+        self._stores: weakref.WeakSet[Store] = weakref.WeakSet()
+
+    def attach(self, store: Store) -> None:
+        with self._lock:
+            if store in self._stores:
+                return
+            self._stores.add(store)
+        store.add_event_listener(self.notify)
+
+    def notify(self) -> None:
+        with self._lock:
+            waiters = list(self._waiters)
+        for loop, event in waiters:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # that request's loop has closed
+                pass
+
+    @contextlib.contextmanager
+    def waiter(self):
+        entry = (asyncio.get_running_loop(), asyncio.Event())
+        with self._lock:
+            self._waiters.add(entry)
+        try:
+            yield entry[1]
+        finally:
+            with self._lock:
+                self._waiters.discard(entry)
+
+
+_feed_waiters = _FeedWaiters()
+
+
+def _events_query_invalid(param: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": "invalid_parameter", "detail": {"param": param, "message": message}},
+        status_code=422,
+    )
+
+
+def _parse_kinds(params) -> tuple[tuple[str, ...] | None, JSONResponse | None]:
+    """``kinds`` repeated or comma-separated; absent means every kind."""
+    raw = [part.strip() for value in params.getlist("kinds") for part in value.split(",")]
+    kinds = tuple(dict.fromkeys(k for k in raw if k))
+    if not raw:
+        return None, None
+    if not kinds:
+        return None, _events_query_invalid("kinds", "must name at least one kind")
+    unknown = [k for k in kinds if k not in EVENT_KINDS]
+    if unknown:
+        return None, _events_query_invalid(
+            "kinds", f"unknown kinds {unknown}; allowed: {list(EVENT_KINDS)}")
+    return kinds, None
+
+
+async def get_events(request: Request) -> JSONResponse:
+    """The change feed: rows with seq > ``after``, oldest first.
+
+    With none to return and ``wait`` > 0, long-polls up to ``wait`` seconds
+    (capped at EVENTS_WAIT_CAP) and answers as soon as a commit adds one.
+    ``next`` is the cursor for the following call: the last row's seq, or
+    ``after`` when there are none (workers-event-triggered-reconcilers.md
+    item 1).
+    """
+    params = request.query_params
+    after, err = _parse_int_param(params, "after", 0)
+    if err:
+        return err
+    if after > _SQLITE_MAX_INT:
+        return _events_query_invalid("after", "too large")
+    limit, err = _parse_int_param(params, "limit", 100, max_value=LIMIT_CAP)
+    if err:
+        return err
+    if limit < 1:
+        return _events_query_invalid("limit", "must be at least 1")
+    wait, err = _parse_int_param(params, "wait", 0, max_value=EVENTS_WAIT_CAP)
+    if err:
+        return err
+    kinds, err = _parse_kinds(params)
+    if err:
+        return err
+
+    store = _get_store()
+
+    def read() -> list[dict]:
+        return store.events_after(after, kinds=kinds, limit=limit)
+
+    try:
+        rows = read()
+        if not rows and wait > 0:
+            _feed_waiters.attach(store)
+            deadline = time.monotonic() + wait
+            with _feed_waiters.waiter() as woken:
+                while True:
+                    # Clear, then read: a commit after the read sets the
+                    # event again, so no wake-up falls between the two.
+                    woken.clear()
+                    rows = read()
+                    remaining = deadline - time.monotonic()
+                    if rows or remaining <= 0:
+                        break
+                    try:
+                        await asyncio.wait_for(
+                            woken.wait(), timeout=min(remaining, EVENTS_POLL_SECONDS))
+                    except asyncio.TimeoutError:
+                        pass
+    except Exception as e:
+        return _store_error_response("get_events", e)
+    return JSONResponse({"events": rows, "next": rows[-1]["seq"] if rows else after})
+
+
 # -- Cases --
 
 # Priority derivation: blast_radius × incident context.
@@ -1435,6 +1570,8 @@ routes = [
     # Deploy and config changes
     Route("/changes", post_change, methods=["POST"]),
     Route("/changes", get_changes, methods=["GET"]),
+    # Change feed
+    Route("/events", get_events, methods=["GET"]),
     # Cases
     Route("/cases", post_case, methods=["POST"]),
     Route("/cases", get_cases, methods=["GET"]),
