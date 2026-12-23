@@ -24,7 +24,7 @@ from nthlayer_common.manifest import (
     load_manifest,
     threshold_to_v2_entry,
 )
-from nthlayer_common.manifest.models import Dependency, ReliabilityManifest
+from nthlayer_common.manifest.models import Dependency, ReliabilityManifest, SourceFormat
 
 logger = structlog.get_logger()
 
@@ -134,13 +134,16 @@ class ManifestCatalogue:
 # slo.latency_p99), each with the JSON type the OpenAPI item declares.
 # workers' correlate compares trace edges against them [opensrm-sxur].
 # DependencySLO.throughput is not served: no parser in common sets it.
-# common's v2 parser checks availability as a Ratio but not latency_p99,
-# and the legacy loader checks neither (its availability is a percentage,
-# 99.95), so a value of the wrong type, or an availability that is not a
-# finite 0-1 ratio, is dropped (and logged) rather than served: against
-# the schema, correlate would raise on it, and a percentage compared with
-# an observed ratio would flag every edge. A NaN would also fail the JSON
-# encoding of the whole /manifests list.
+# common keeps availability as each format declares it: a v2 Ratio
+# (0.9995), a legacy percentage (99.95), which is converted to a ratio here
+# as generate's specs/contracts.py::_expected_ratio does [opensrm-2rdw].
+# srm/v1 also declares a percentage; it is deprecated and not converted, so
+# its value is dropped as before. common's v2 parser does not check
+# latency_p99, so a value of the wrong type, or an availability that is not
+# a finite 0-1 ratio once converted, is dropped (and logged) rather than
+# served: against the schema, correlate would raise on it, and a percentage
+# compared with an observed ratio would flag every edge. A NaN would also
+# fail the JSON encoding of the whole /manifests list.
 _DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
     "availability": (int, float),
     "latency_p99": (str,),
@@ -158,11 +161,46 @@ def _is_servable(key: str, value: object) -> bool:
     return True
 
 
-def _dependency_to_dict(d: Dependency, service: str) -> dict[str, Any]:
+# The v2 entity ref kind that names a resource (a database, cache or queue),
+# never an API (opensrm AUTHORING 7.5).
+_RESOURCE_REF_KIND = "resource"
+
+
+def _dependency_type(d: Dependency) -> str:
+    """The dependency's kind: ``resource`` for a v2 ``resource:`` ref the
+    parser typed as its default ``api``, else ``Dependency.type``.
+
+    v2 has no dependency ``type`` key; the ref kind carries it, and common
+    loads a dependency without the key as ``api`` [opensrm-lvgx, decision
+    v2-dependency-type.md]. A declared ``type`` is still honoured. Only the
+    v2 parser sets ``service_ref``, so other formats keep their type."""
+    if d.type == "api" and d.service_ref:
+        kind, _, _ = d.service_ref.partition(":")
+        if kind == _RESOURCE_REF_KIND:
+            return _RESOURCE_REF_KIND
+    return d.type
+
+
+def _guarantee(key: str, value: object, source_format: SourceFormat) -> object:
+    """*value* as served: a legacy-format availability is a percentage,
+    divided by 100 to the ratio v2 declares [opensrm-2rdw]. Any other value,
+    and a value that is not a number, is returned as it is, for
+    _is_servable to judge."""
+    if (key == "availability" and source_format == SourceFormat.LEGACY
+            and isinstance(value, (int, float)) and not isinstance(value, bool)):
+        return value / 100.0
+    return value
+
+
+def _dependency_to_dict(
+    d: Dependency, service: str, source_format: SourceFormat
+) -> dict[str, Any]:
     """One dependency: name, type and critical, plus ``slo`` with only the
     guarantees the manifest sets, absent when it sets none. *service* names
-    the owning manifest in the warning for a dropped value."""
-    served: dict[str, Any] = {"name": d.name, "type": d.type, "critical": d.critical}
+    the owning manifest in the warning for a dropped value; *source_format*
+    says how its availability is declared."""
+    served: dict[str, Any] = {
+        "name": d.name, "type": _dependency_type(d), "critical": d.critical}
     if d.slo is None:
         return served
     slo: dict[str, Any] = {}
@@ -170,6 +208,7 @@ def _dependency_to_dict(d: Dependency, service: str) -> dict[str, Any]:
         value = getattr(d.slo, key)
         if value is None:
             continue
+        value = _guarantee(key, value, source_format)
         if not _is_servable(key, value):
             logger.warning("dependency_guarantee_dropped", service=service,
                            dependency=d.name, key=key,
@@ -251,7 +290,7 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
 
     # Dependencies
     result["dependencies"] = [
-        _dependency_to_dict(d, m.name) for d in m.dependencies]
+        _dependency_to_dict(d, m.name, m.source_format) for d in m.dependencies]
 
     # Contracts
     if m.contracts:

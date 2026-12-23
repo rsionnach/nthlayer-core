@@ -1193,7 +1193,16 @@ SCHEMAS: dict[str, dict] = {
                     "required": ["name", "type", "critical"],
                     "properties": {
                         "name": {"type": "string"},
-                        "type": {"type": "string"},
+                        "type": {
+                            "type": "string",
+                            "description": (
+                                "The dependency's kind. For an opensrm/v2 "
+                                "manifest with no ``type`` key it comes from "
+                                "the entity ref: ``resource`` for a "
+                                "``resource:`` ref, else ``api`` "
+                                "(opensrm-lvgx)."
+                            ),
+                        },
                         "critical": {"type": "boolean"},
                         "slo": {
                             "type": "object",
@@ -1202,9 +1211,11 @@ SCHEMAS: dict[str, dict] = {
                                 "parser holds them (v2 ``expected_availability`` "
                                 "and ``expected_latency_p99``). Only the keys the "
                                 "manifest sets; absent when it sets none. A "
-                                "value of another type, or an availability "
-                                "that is not a 0-1 ratio (a legacy-format "
-                                "percentage), is left out (opensrm-sxur)."
+                                "legacy-format availability, a percentage, is "
+                                "served divided by 100 (opensrm-2rdw). A value "
+                                "of another type, or an availability that is "
+                                "not a 0-1 ratio (an srm/v1 percentage), is "
+                                "left out (opensrm-sxur)."
                             ),
                             "minProperties": 1,
                             "properties": {
