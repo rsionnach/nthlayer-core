@@ -906,3 +906,27 @@ class TestDependencyGuarantees:
             "dependencies"]["items"]
         item = {"name": "fraud-detection", "type": "api", "critical": False, "slo": slo}
         assert list(Draft202012Validator(dep_schema).iter_errors(item))
+
+    @pytest.mark.parametrize("latency", [
+        pytest.param(200, id="int"),
+        pytest.param(0.2, id="float"),
+        pytest.param(True, id="bool"),
+        pytest.param(["100ms"], id="list"),
+    ])
+    async def test_a_non_string_latency_is_not_served(
+        self, client, catalogue, specs_dir, latency
+    ):
+        # common's v2 parser does not type-check expected_latency_p99, so a
+        # manifest can load with one; the served body must still validate
+        # (asserted in _dependencies) and keep the availability it set.
+        dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"],
+               "expected_availability": 0.995, "expected_latency_p99": latency}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert got["slo"] == {"availability": 0.995}
+
+    async def test_only_a_wrong_typed_latency_serves_no_slo(
+        self, client, catalogue, specs_dir
+    ):
+        dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"], "expected_latency_p99": 200}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert "slo" not in got

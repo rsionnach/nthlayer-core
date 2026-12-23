@@ -130,20 +130,36 @@ class ManifestCatalogue:
 
 # A dependency's expected guarantees, as the parser holds them (v2
 # expected_availability / expected_latency_p99 map to slo.availability /
-# slo.latency_p99). workers' correlate compares trace edges against them
-# [opensrm-sxur].
-_DEPENDENCY_SLO_KEYS = ("availability", "latency_p99", "throughput")
+# slo.latency_p99), each with the JSON type the OpenAPI item declares.
+# workers' correlate compares trace edges against them [opensrm-sxur].
+# common's v2 parser checks availability as a Ratio but not latency_p99,
+# so a value of the wrong type is dropped (and logged) rather than served
+# against the schema, where correlate would raise on it.
+_DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
+    "availability": (int, float),
+    "latency_p99": (str,),
+    "throughput": (str,),
+}
 
 
 def _dependency_to_dict(d: Any) -> dict[str, Any]:
     """One dependency: name, type and critical, plus ``slo`` with only the
     guarantees the manifest sets, absent when it sets none."""
     served: dict[str, Any] = {"name": d.name, "type": d.type, "critical": d.critical}
-    if d.slo is not None:
-        slo = {k: getattr(d.slo, k) for k in _DEPENDENCY_SLO_KEYS
-               if getattr(d.slo, k) is not None}
-        if slo:
-            served["slo"] = slo
+    if d.slo is None:
+        return served
+    slo: dict[str, Any] = {}
+    for key, types in _DEPENDENCY_SLO_TYPES.items():
+        value = getattr(d.slo, key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, types):
+            logger.warning("dependency_guarantee_dropped", dependency=d.name,
+                           key=key, value_type=type(value).__name__)
+            continue
+        slo[key] = value
+    if slo:
+        served["slo"] = slo
     return served
 
 
