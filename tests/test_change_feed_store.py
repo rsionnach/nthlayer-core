@@ -293,23 +293,43 @@ class TestBackfill:
     def test_rows_written_after_a_rollback_enter_the_feed(self, tmp_path):
         """A store with the feed, rolled back to released core 5.0.0 and
         written to there (tests/fixtures/make_rolled_back_db.py): 5.0.0
-        recorded schema 1.7.0 and wrote case-during with no feed row. The
-        re-upgrade appends a created row for it, after the rows the feed
-        already had, and only once [opensrm-s11x]."""
+        recorded schema 1.7.0 and wrote case-during and the case rb-shared
+        with no feed row. The re-upgrade appends a created row for each,
+        after the rows the feed already had, in created_at order, and only
+        once [opensrm-s11x]. rb-shared is also an assessment with a feed
+        row, so the case is found missing by kind and id, not by id."""
         path = tmp_path / "rolled-back.db"
         shutil.copy(Path(__file__).parent / "fixtures" / "rolled-back-5.0.0.sqlite3", path)
         reopened = Store(path)
         try:
             assert _feed(reopened) == [
                 ("case", "case-before", EVENT_CREATED),
+                ("assessment", "rb-shared", EVENT_CREATED),
                 ("case", "case-during", EVENT_CREATED),
+                ("case", "rb-shared", EVENT_CREATED),
             ]
-            assert [e["seq"] for e in reopened.events_after(0)] == [1, 2]
+            assert [e["seq"] for e in reopened.events_after(0)] == [1, 2, 3, 4]
         finally:
             reopened.close()
         again = Store(path)
         try:
-            assert len(again.events_after(0)) == 2
+            assert len(again.events_after(0)) == 4
+        finally:
+            again.close()
+
+    def test_a_second_rollback_backfills_nothing_twice(self, tmp_path):
+        """Rolled back again with nothing written there: the version predates
+        1.10.0 once more, so the backfill runs, and finds every record fed."""
+        path = tmp_path / "rolled-back.db"
+        shutil.copy(Path(__file__).parent / "fixtures" / "rolled-back-5.0.0.sqlite3", path)
+        Store(path).close()
+        conn = sqlite3.connect(path)
+        conn.execute("UPDATE schema_meta SET value = '1.7.0' WHERE key = 'schema_version'")
+        conn.commit()
+        conn.close()
+        again = Store(path)
+        try:
+            assert [e["seq"] for e in again.events_after(0)] == [1, 2, 3, 4]
         finally:
             again.close()
 

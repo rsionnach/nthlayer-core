@@ -21,9 +21,11 @@ opens a copy of the file this writes. Two stages, each with a different core:
    then copy the file to tests/fixtures/rolled-back-5.0.0.sqlite3. The
    extension is .sqlite3 because .gitignore excludes *.db.
 
-The file holds case-before (written with the feed, one feed row) and
-case-during (written by 5.0.0 and leased there: no feed row at all), and
-records schema version 1.7.0, 5.0.0's.
+The file holds case-before and the assessment rb-shared (written with the
+feed, one feed row each), and case-during and the case rb-shared (written by
+5.0.0, case-during leased there: no feed row at all), and records schema
+version 1.7.0, 5.0.0's. The shared id is in two kinds, so the backfill has to
+key on kind and id, not on id alone.
 """
 from __future__ import annotations
 
@@ -62,6 +64,11 @@ def main(stage: str, target: str) -> None:
             raise SystemExit(f"{path} exists; remove it first")
         store = Store(path)
         store.put_case(_case("case-before", "2026-12-21T09:00:00+00:00"))
+        # The shape correlate posts (tests/test_change_feed_store.py _snapshot).
+        store.put_assessment({"id": "rb-shared", "service": "checkout",
+                              "kind": "correlation_snapshot",
+                              "created_at": "2026-12-21T09:30:00+00:00",
+                              "data": {"parent_ids": []}})
     elif stage == "released":
         if from_checkout:
             raise SystemExit(f"imported this checkout's nthlayer_core ({source}), not a released wheel")
@@ -70,6 +77,7 @@ def main(stage: str, target: str) -> None:
         store = Store(path)
         store.put_case(_case("case-during", "2026-12-21T10:00:00+00:00"))
         store.acquire_lease("case-during", "bench-alice", "2099-01-01T00:00:00+00:00")
+        store.put_case(_case("rb-shared", "2026-12-21T11:00:00+00:00"))
     else:
         raise SystemExit(f"unknown stage {stage!r}: current or released")
     store.close()
