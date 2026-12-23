@@ -14,6 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
+import nthlayer_core.store as store_module
 from httpx import ASGITransport, AsyncClient
 
 from nthlayer_core.server import app, set_store
@@ -24,6 +26,7 @@ from nthlayer_core.store import (
     LEASE_RELEASED,
     LEASE_RENEWED,
     Store,
+    _predates,
     utc_key,
 )
 
@@ -253,3 +256,30 @@ class TestCaseLeaseClock:
         first = await client.put("/cases/c1/lease", json={"holder": "alice", "expires_at": expires})
         second = await client.put("/cases/c1/lease", json={"holder": "bob", "expires_at": expires})
         assert (first.status_code, second.status_code) == (200, 409)
+
+    def test_an_expiry_equal_to_now_has_lapsed_on_a_whole_second(self, store, monkeypatch):
+        """now is keyed as the column is. A bare isoformat() drops the
+        microseconds on a whole second, and "...00+00:00" sorts before
+        "...00.000000+00:00", so a lease expiring this instant would hold."""
+        frozen = datetime(2030, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+        class Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return frozen
+
+        self._case(store)
+        conn = sqlite3.connect(store.path)
+        conn.execute("UPDATE cases SET state = 'leased', lease_holder = 'alice',"
+                     " lease_expires_at = ? WHERE id = 'c1'", (utc_key(frozen.isoformat()),))
+        conn.commit()
+        conn.close()
+        monkeypatch.setattr(store_module, "datetime", Frozen)
+        assert store.get_case("c1")["state"] == "pending"
+        assert store.acquire_lease("c1", "bob", (frozen + timedelta(hours=1)).isoformat())
+
+
+def test_predates_is_strict_at_its_floor():
+    assert _predates("1.10.0", (1, 10, 0)) is False
+    assert _predates("1.9.9", (1, 10, 0)) is True
+    assert _predates("1.10.1", (1, 10, 0)) is False

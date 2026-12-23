@@ -496,9 +496,11 @@ class Store(VerdictStore):
         self._local = threading.local()
         self._event_listeners: list[Callable[[], None]] = []
         self._seq_lock = threading.Lock()
+        # The newest seq listeners have heard of. _init_schema's migrating
+        # write_transaction moves it to the feed's end, so a reopened store
+        # does not announce rows written before it opened.
         self._notified_seq = 0
         self._init_schema()
-        self._notified_seq = self.last_seq()
 
     def add_event_listener(self, listener: Callable[[], None]) -> None:
         """Call ``listener`` after each commit that appended to the change
@@ -694,9 +696,12 @@ class Store(VerdictStore):
 
     @staticmethod
     def _last_seq(conn: sqlite3.Connection) -> int:
-        """The newest seq ever assigned, 0 before the first. sqlite_sequence
-        exists only once an AUTOINCREMENT table does: not yet in the
-        transaction that migrates a pre-1.10.0 store."""
+        """The newest seq ever assigned, 0 before the first.
+
+        sqlite_sequence exists once any AUTOINCREMENT table does; core's
+        suppressions table has always been one, so every store core wrote
+        has it. The guard is for a database that has none, read before the
+        events table exists (the migrating transaction's own commit)."""
         try:
             row = conn.execute(
                 "SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()

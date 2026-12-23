@@ -309,3 +309,13 @@ def test_a_direct_store_caller_records_none(tmp_path):
         assert store.query_suppressions()[0]["recorded_by"] is None
     finally:
         store.close()
+
+
+@pytest.mark.usefixtures("token_mode")
+async def test_a_named_lease_records_the_principal(client, store):
+    """Core stamps who took a named lease, not the holder the body names
+    [opensrm-s85o]."""
+    resp = await client.post("/leases/respond", json={"holder": "w1", "ttl_seconds": 30},
+                             headers=_bearer(WRITER))
+    assert resp.status_code == 200
+    assert store.get_named_lease("respond")["recorded_by"] == "workers"

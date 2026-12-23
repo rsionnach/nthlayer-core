@@ -11,8 +11,10 @@ that moved the feed and nothing else.
 """
 from __future__ import annotations
 
+import shutil
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -268,5 +270,36 @@ class TestBackfill:
         again = Store(path)
         try:
             assert _feed(again) == [("verdict", "v1", EVENT_CREATED)]
+        finally:
+            again.close()
+
+    def test_the_released_5_0_0_store_is_backfilled(self, tmp_path):
+        """A database written by released core 5.0.0 (tests/fixtures,
+        make_released_db.py): its two cases, created at the same instant,
+        come back in rowid order."""
+        path = tmp_path / "released.db"
+        shutil.copy(Path(__file__).parent / "fixtures" / "released-5.0.0.sqlite3", path)
+        reopened = Store(path)
+        try:
+            assert _feed(reopened) == [
+                ("case", "case-leased", EVENT_CREATED),
+                ("case", "case-resolved", EVENT_CREATED),
+            ]
+            assert [e["at"] for e in reopened.events_after(0)] == [
+                utc_key("2026-12-21T10:00:00+00:00")] * 2
+        finally:
+            reopened.close()
+
+    def test_a_reopened_store_does_not_notify_for_a_non_feed_write(self, tmp_path):
+        path = tmp_path / "core.db"
+        first = Store(path)
+        first.put_verdict(_verdict("v1"))
+        first.close()
+        again = Store(path)
+        try:
+            calls = []
+            again.add_event_listener(lambda: calls.append(1))
+            again.put_heartbeat("measure", "w1")
+            assert calls == []
         finally:
             again.close()

@@ -192,3 +192,30 @@ class TestLongPoll:
         resp = await asyncio.wait_for(
             client.get("/events", params={"after": 1, "wait": 999}), timeout=5)
         assert resp.json() == {"events": [], "next": 1}
+
+
+async def test_long_polls_attach_one_listener_per_store(client, store):
+    """Every waiting call goes through attach; the store keeps one listener."""
+    before = len(store._event_listeners)
+    for _ in range(3):
+        await client.get("/events", params={"wait": 1, "after": 0})
+    assert len(store._event_listeners) == before + 1
+
+
+async def test_limit_above_the_cap_is_clamped(client, store):
+    conn = store._get_conn()
+    conn.executemany(
+        "INSERT INTO events (kind, record_id, op, at) VALUES ('verdict', ?, 'created', ?)",
+        [(f"v{i}", T0.isoformat()) for i in range(server.LIMIT_CAP + 1)],
+    )
+    body = (await client.get("/events", params={"limit": 5000})).json()
+    assert len(body["events"]) == server.LIMIT_CAP == 1000
+    assert body["next"] == 1000
+
+
+def test_a_waiter_on_a_closed_loop_does_not_break_notify():
+    waiters = server._FeedWaiters()
+    closed = asyncio.new_event_loop()
+    closed.close()
+    waiters._waiters.add((closed, asyncio.Event()))
+    waiters.notify()  # raises RuntimeError without the guard
