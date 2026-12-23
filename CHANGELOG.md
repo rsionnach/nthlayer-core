@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.6.3](https://github.com/rsionnach/nthlayer-core/compare/v5.6.2...v5.6.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* serve catalogue dependencies as declared (opensrm-xjrp) ([46b7ce4](https://github.com/rsionnach/nthlayer-core/commit/46b7ce4058dc318e11c3f976f32210cc71f64287))
+
+
+### Code Refactoring
+
+* advisory fold-in for catalogue dependencies (opensrm-xjrp) ([634ed03](https://github.com/rsionnach/nthlayer-core/commit/634ed03d843efc515a1800e60721fcf83ac33f09))
+
 ## [5.6.2](https://github.com/rsionnach/nthlayer-core/compare/v5.6.1...v5.6.2) (2026-12-23)
 
 
