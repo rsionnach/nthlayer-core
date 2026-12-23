@@ -1792,11 +1792,14 @@ routes = [
 
 RETENTION_INTERVAL_ENV = "NTHLAYER_RETENTION_INTERVAL_SECONDS"
 DEFAULT_RETENTION_INTERVAL = 86400
+# A year: past it asyncio.sleep can overflow, and the schedule would die
+# silently after its first run.
+MAX_RETENTION_INTERVAL = 365 * 86400
 
 
 def retention_interval() -> int:
     """Seconds between retention runs: the environment's, default a day; 0
-    turns the schedule off. Anything else raises ValueError, which stops
+    turns the schedule off; at most a year. Anything else raises ValueError, which stops
     startup rather than serving a store that is never pruned
     [opensrm-inf4]."""
     raw = os.environ.get("NTHLAYER_RETENTION_INTERVAL_SECONDS")  # = RETENTION_INTERVAL_ENV
@@ -1808,8 +1811,9 @@ def retention_interval() -> int:
         raise ValueError(
             f"{RETENTION_INTERVAL_ENV} must be a whole number of seconds, got {raw!r}"
         ) from None
-    if value < 0:
-        raise ValueError(f"{RETENTION_INTERVAL_ENV} must be 0 (off) or more, got {value}")
+    if not 0 <= value <= MAX_RETENTION_INTERVAL:
+        raise ValueError(
+            f"{RETENTION_INTERVAL_ENV} must be 0 (off) to {MAX_RETENTION_INTERVAL}, got {value}")
     return value
 
 

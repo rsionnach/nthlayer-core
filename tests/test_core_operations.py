@@ -30,6 +30,7 @@ from nthlayer_core.auth import AuthConfig, AuthMode, parse_tokens, set_auth
 from nthlayer_core.openapi_spec import OPENAPI
 from nthlayer_core.server import (
     DEFAULT_RETENTION_INTERVAL,
+    MAX_RETENTION_INTERVAL,
     RETENTION_INTERVAL_ENV,
     app,
     retention_interval,
@@ -105,7 +106,12 @@ class TestRetentionInterval:
         monkeypatch.setenv(RETENTION_INTERVAL_ENV, raw)
         assert retention_interval() == expected
 
-    @pytest.mark.parametrize("raw", ["-1", "1.5", "daily", ""])
+    def test_a_year_is_the_most(self, monkeypatch):
+        monkeypatch.setenv(RETENTION_INTERVAL_ENV, str(MAX_RETENTION_INTERVAL))
+        assert retention_interval() == MAX_RETENTION_INTERVAL == 365 * 86400
+
+    @pytest.mark.parametrize("raw", [
+        "-1", "1.5", "daily", "", str(365 * 86400 + 1), "9" * 400])
     def test_anything_else_refuses(self, monkeypatch, raw):
         monkeypatch.setenv(RETENTION_INTERVAL_ENV, raw)
         with pytest.raises(ValueError):

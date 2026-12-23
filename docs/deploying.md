@@ -215,7 +215,8 @@ and then every interval, off the request path. Each run logs
 `core_retention_run` with the rows it deleted; a failed run logs
 `core_retention_failed` and the next one tries again. `0` turns the schedule
 off, for a deployment that prunes some other way. A value that is not a whole
-number of seconds, or is negative, stops startup [opensrm-inf4].
+number of seconds, is negative, or is over a year (31536000) stops startup
+[opensrm-inf4].
 
 **`NTHLAYER_CORE_TOKENS_FILE`**: see [Authentication](#authentication).
 Unlike the manifests directory, a path that cannot be read, an empty value
