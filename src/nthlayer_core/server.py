@@ -1235,17 +1235,15 @@ def _derive_priority(blast_radius: str | None, has_active_incident: bool) -> str
     return _PRIORITY_MAP.get((blast_radius, has_active_incident), _DEFAULT_PRIORITY)
 
 
-# The priority inputs POST /cases reads, with the JSON type CaseCreate
-# declares for each [opensrm-h45f].
-_CASE_PRIORITY_INPUT_TYPES = {"blast_radius": str, "has_active_incident": bool}
-
-
-def _is_json_type(value: object, kind: type) -> bool:
-    """Whether *value* is of *kind*; a bool is not taken for a str or a number,
-    nor a number for a bool."""
-    if kind is bool:
-        return isinstance(value, bool)
-    return isinstance(value, kind) and not isinstance(value, bool)
+# The optional fields POST /cases checks when sent, with the JSON type each
+# must have: the stored creation strings [opensrm-eq8w], then the priority
+# inputs CaseCreate types [opensrm-h45f]. isinstance is exact for these: a
+# bool is not a str, and an int is not a bool.
+_CASE_OPTIONAL_FIELD_TYPES: dict[str, type] = {
+    **{f: str for f in CASE_OPTIONAL_STRING_FIELDS},
+    "blast_radius": str,
+    "has_active_incident": bool,
+}
 
 
 async def post_case(request: Request) -> JSONResponse:
@@ -1268,12 +1266,8 @@ async def post_case(request: Request) -> JSONResponse:
             {"error": "missing_fields", "detail": {"fields": missing}},
             status_code=422,
         )
-    invalid = [f for f in CASE_OPTIONAL_STRING_FIELDS
-               if body.get(f) is not None and not isinstance(body[f], str)]
-    for field, kind in _CASE_PRIORITY_INPUT_TYPES.items():
-        value = body.get(field)
-        if value is not None and not _is_json_type(value, kind):
-            invalid.append(field)
+    invalid = [f for f, kind in _CASE_OPTIONAL_FIELD_TYPES.items()
+               if body.get(f) is not None and not isinstance(body[f], kind)]
     if invalid:
         return JSONResponse(
             {"error": "case_invalid", "detail": {"fields": invalid}},
