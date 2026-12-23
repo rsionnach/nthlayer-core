@@ -65,7 +65,7 @@ nthlayer-core/
                   # decision_id, else the verdict id).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
-                  # 12-table schema v1.9.0, WAL mode.
+                  # 14-table schema v1.10.0, WAL mode.
   tests/          # Full HTTP API + store + retention test suite
   tests/smoke/    # Walks every module via pkgutil + asserts every
                   # __all__ resolves; asserts CLI on PATH + --help
@@ -161,6 +161,29 @@ Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
 | `POST` | `/changes` | Envelope or raw. 201 `{id}` new \| 200 `{id, duplicate: true}` same id, identical content (received_at aside) \| 409 `change_conflict` `{id}` \| 422 `change_invalid` `{field, message}` (including text that is not valid Unicode, e.g. a lone surrogate) \| 422 `invalid_json` \| 400 `envelope_invalid`. |
 | `GET` | `/changes` | `{changes, truncated, next_offset}`. Required: `service` (repeatable), `occurred_after`, `occurred_before` (ISO 8601 with timezone, inclusive); optional `environment`, `limit` (default 100, at least 1, capped at 1000; `truncated` is against the capped limit), `offset`. Newest first, ties by id; a change stored mid-paging can repeat a row on the next page (never skip one), so dedupe by `id`. Each change's `service` is returned as posted (possibly a ref form): normalize before comparing. Empty `environment` is refused. 422 `change_query_invalid` `{param, message}`; 422 `invalid_parameter` for a bad `limit`/`offset`. |
 
+### Change feed [opensrm-8fn6]
+
+One row per verdict, assessment and case insert, and per case lease,
+release and resolve, appended in the write's own transaction and numbered by
+`seq` in commit order (decision `workers-event-triggered-reconcilers.md`
+item 1). A row is a reference; consumers read the record through its route.
+
+| Method | Path | Response |
+|--------|------|----------|
+| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`. 422 `invalid_parameter` `{param, message}`. |
+
+### Named leases [opensrm-s85o]
+
+One holder per name, expiring unless renewed, so any number of workers
+processes may run and one holds each module's lease (decision item 3).
+Expiry is core's clock plus the TTL, never a caller's timestamp.
+
+| Method | Path | Response |
+|--------|------|----------|
+| `POST` | `/leases/{name}` | Body `{holder, ttl_seconds}` (1-3600). 200 `{name, holder, acquired_at, renewed_at, expires_at, status}`, `status` `granted` (no one held it, or it expired) or `renewed` (the same holder; `acquired_at` kept) \| 409 `lease_held` `{name, holder, expires_at}` \| 422 `missing_fields` / `invalid_parameter` / `invalid_json`. |
+| `DELETE` | `/leases/{name}?holder=` | 200 `{released, name}` \| 409 `lease_held` (another holder) \| 404 `not_found` (no one holds it) \| 422 `missing_fields`. |
+| `GET` | `/leases/{name}` | the lease without `status` \| 404 `not_found` once expired or released. |
+
 ### Cases
 
 | Method | Path | Response |
@@ -168,7 +191,7 @@ Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
 | `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident. |
 | `GET` | `/cases` | list; query params: `state`, `priority`, `service`, `limit` (default 100). |
 | `GET` | `/cases/{case_id}` | dict \| 404 not_found; expired leases show state=pending. |
-| `PUT` | `/cases/{case_id}/lease` | 200 `{leased, holder}` \| 409 lease_conflict \| 422 expires_at in past or missing \| 404 not_found. |
+| `PUT` | `/cases/{case_id}/lease` | 200 `{leased, holder}` \| 409 lease_conflict \| 422 expires_at in past or missing \| 404 not_found. `expires_at` is stored and compared as UTC text from 1.10.0 (before, an offset west of UTC read as expired and the case was granted twice) [opensrm-s85o]. |
 | `DELETE` | `/cases/{case_id}/lease` | 200 `{released}` \| 404 not_found. |
 | `PUT` | `/cases/{case_id}/resolve` | 200 `{resolved, resolution_id}` \| 409 already_resolved \| 422 missing resolution_id \| 404 not_found. |
 
@@ -230,12 +253,12 @@ Uses a lookup dict, not regex.
 
 - `GET /health` → `{"status": "ok"}` — liveness check.
 
-## Store (SQLite, v1.9.0 schema)
+## Store (SQLite, v1.10.0 schema)
 
 Unified SQLite store, **owned exclusively by the core process**.
 Workers and bench access via the HTTP API — never directly.
 
-### Tables (12)
+### Tables (14)
 
 | Table | Purpose |
 |-------|---------|
@@ -250,6 +273,8 @@ Workers and bench access via the HTTP API — never directly.
 | `lineage` | Pre-computed transitive closure of `parent_ids`, the verdict-to-verdict chain only. |
 | `relations` | One row per entry of a verdict's typed `relations` (`source_id`, `kind`, `target_id`, `target_kind`), indexed by target and kind; not joined to `verdicts`, so assessment targets are kept. Added in 1.6.0, which backfills it from stored verdicts (entries common's `Relation` refuses are skipped and logged as `core_relations_backfill_skipped`) [opensrm-gz58]. |
 | `changes` | Deploy and config changes (`id`, `service`, `environment`, `change_type`, `occurred_at`, `received_at`, `content`), indexed by `(service, occurred_at)`. `service` is the bare name (`normalize_service_ref`) and `occurred_at` fixed-width UTC text, so ref forms match and text order is instant order. Never pruned (spec: no retention in v1). Added in 1.7.0 by `_migrate` [opensrm-l6qh.2]. |
+| `events` | The change feed (`seq` INTEGER PRIMARY KEY AUTOINCREMENT, `kind`, `record_id`, `op`, `at`), indexed by `(kind, seq)`. One row per verdict, assessment and case insert (`created`) and case lease, release or resolve (`updated`), in the write's transaction; `at` is the commit time as UTC text. AUTOINCREMENT, so a seq is never reused. Added in 1.10.0, which backfills one `created` row per stored record in `created_at` order (ties: verdicts, assessments, cases, then rowid); lifecycle changes before it are not replayed. Not pruned yet: retention of the feed and of rows a cursor has not passed is opensrm-inf4; a pruned record's row stays, and reading the record answers 404 [opensrm-8fn6]. |
+| `leases` | Named leases (`name` PK, `holder`, `acquired_at`, `renewed_at`, `expires_at`, `recorded_by`), times as UTC text from core's clock; an expired row is no one's and is replaced by the next grant. Added in 1.10.0 [opensrm-s85o]. |
 | `schema_meta` | Schema version tracking. |
 
 **Who wrote a row with no body** [opensrm-gzbq, schema 1.8.0]. Verdicts,
@@ -280,6 +305,13 @@ as older than 1.9.0. The verdict and assessment `content` keeps the
 producer's spelling. Case and suppression reads serve the columns, so their
 `created_at` and `suppressed_at` now come back in the UTC form (the same
 instant).
+
+**A case lease's expiry is UTC text** [opensrm-s85o, schema 1.10.0].
+`acquire_lease` keys `cases.lease_expires_at` with `_time_key` and compares
+it with core's clock keyed the same way, and `_migrate` re-keys expiries
+stored before 1.10.0. Before, the column held the caller's spelling and was
+compared as text, so an expiry an hour ahead spelled at `-05:00` sorted
+before now and the case was granted to a second holder.
 
 **Opening a database not yet in WAL mode** [opensrm-gbuc]. The WAL switch
 needs an exclusive lock, and several stores racing for it can get
@@ -382,6 +414,18 @@ Core-specific methods (not on the VerdictStore ABC):
   `OVERRIDE_NOT_OPEN` / `OVERRIDE_NOT_FOUND` [opensrm-9pz6] — the check
   and the insert of `/override`, in one `BEGIN IMMEDIATE` transaction
   (see the override child above). `build_child` gets the derived read.
+- `events_after(after, kinds=, limit=)` → the feed rows `{seq, kind, id, op,
+  at}` with seq > `after`, oldest first; `last_seq()` → the newest seq, 0 when
+  empty; `add_event_listener(fn)` → `fn()` runs on the committing thread after
+  each commit that moved the feed (a listener that raises is logged as
+  `core_event_listener_failed`, the write stands). `write_transaction` reads
+  the feed's seq after the caller's statements, never before them
+  [opensrm-8fn6].
+- `acquire_named_lease(name, holder, ttl_seconds, recorded_by=)` →
+  (`LEASE_GRANTED` | `LEASE_RENEWED` | `LEASE_HELD`, row);
+  `release_named_lease(name, holder)` → (`LEASE_RELEASED` | `LEASE_HELD` |
+  `LEASE_NOT_FOUND`, row or None); `get_named_lease(name)` → row or None once
+  expired. Each in one write transaction [opensrm-s85o].
 - `put_verdict_once(verdict)`, `put_assessment_once(assessment)`,
   `put_case_once(case, recorded_by=)` → `PUT_CREATED` / `PUT_DUPLICATE`,
   raising `RecordConflict(kind, record_id)` for the same id with different
@@ -507,6 +551,24 @@ Core-specific methods (not on the VerdictStore ABC):
   published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the
   column is added, old rows read as they did, other tables are untouched,
   re-opening and several stores opening at once are safe.
+- `test_change_feed_store.py` (opensrm-8fn6) — each write path (inserts,
+  idempotent puts, outcome and override children, case lease, release and
+  resolve) appends exactly one feed row; a refused, duplicate or rolled-back
+  write appends none; `after`/`kinds`/`limit`; a seq is never reused; a
+  pre-1.10.0 store is backfilled in created_at order, once; listeners hear
+  each commit that moved the feed and nothing else.
+- `test_api_events.py` (opensrm-8fn6) — GET /events: the cursor and `next`,
+  `kinds` repeated or comma-separated, paging by `next`, each malformed
+  parameter's 422, and the long-poll: at once with rows, woken by a write
+  well before its deadline, not answered by a write of a filtered-out kind,
+  empty at its deadline, a write by another Store seen by polling, `wait`
+  clamped.
+- `test_named_leases.py` (opensrm-s85o) — grant, renew (acquired_at kept,
+  expiry extended), held by another (nothing changes), expired then granted
+  afresh, expiry on core's clock, release by holder only, two holders racing
+  (one wins, 30 rounds), the routes' 200/409/404/422 bodies and boundaries;
+  the case lease's expiry keyed as UTC text (an hour ahead at -05:00 is not
+  granted twice; a pre-1.10.0 raw expiry is re-keyed).
 - `test_idempotent_put.py` (opensrm-rmf9) — a repeated verdict, assessment
   or case with the same content is 200 duplicate and writes nothing (raw or
   enveloped, from another principal, a case after it was leased, its
