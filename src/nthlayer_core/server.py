@@ -1057,9 +1057,9 @@ def _events_query_invalid(param: str, message: str) -> JSONResponse:
 def _parse_kinds(params) -> tuple[tuple[str, ...] | None, JSONResponse | None]:
     """``kinds`` repeated or comma-separated; absent means every kind."""
     raw = [part.strip() for value in params.getlist("kinds") for part in value.split(",")]
-    kinds = tuple(dict.fromkeys(k for k in raw if k))
     if not raw:
         return None, None
+    kinds = tuple(dict.fromkeys(k for k in raw if k))
     if not kinds:
         return None, _events_query_invalid("kinds", "must name at least one kind")
     unknown = [k for k in kinds if k not in EVENT_KINDS]

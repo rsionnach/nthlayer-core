@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_kind_seq ON events(kind, seq);
 """
 
+# Every kind _record_event is called with; GET /events refuses any other.
 EVENT_KINDS = ("verdict", "assessment", "case")
 EVENT_CREATED = "created"
 EVENT_UPDATED = "updated"

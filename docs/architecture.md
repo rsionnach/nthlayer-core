@@ -181,7 +181,7 @@ Expiry is core's clock plus the TTL, never a caller's timestamp.
 | Method | Path | Response |
 |--------|------|----------|
 | `POST` | `/leases/{name}` | Body `{holder, ttl_seconds}` (1-3600). 200 `{name, holder, acquired_at, renewed_at, expires_at, status}`, `status` `granted` (no one held it, or it expired) or `renewed` (the same holder; `acquired_at` kept) \| 409 `lease_held` `{name, holder, expires_at}` \| 422 `missing_fields` / `invalid_parameter` / `invalid_json`. |
-| `DELETE` | `/leases/{name}?holder=` | 200 `{released, name}` \| 409 `lease_held` (another holder) \| 404 `not_found` (no one holds it) \| 422 `missing_fields`. |
+| `DELETE` | `/leases/{name}?holder=` | 200 `{released, name}` \| 409 `lease_held` (another holder) \| 404 `not_found` (no one holds it) \| 422 `missing_fields` (no holder) or `invalid_parameter` (holder over 256 characters). |
 | `GET` | `/leases/{name}` | the lease without `status` \| 404 `not_found` once expired or released. |
 
 ### Cases
