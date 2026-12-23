@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.6.0](https://github.com/rsionnach/nthlayer-core/compare/v5.5.1...v5.6.0) (2026-12-23)
+
+
+### Features
+
+* catalogue serves dependency guarantees (opensrm-sxur) ([b1d2f11](https://github.com/rsionnach/nthlayer-core/commit/b1d2f119f084002758f7b85d135f19e7a757ad4e))
+
+
+### Documentation
+
+* fold in advisory clarity and excellence notes · opensrm-sxur ([0716151](https://github.com/rsionnach/nthlayer-core/commit/0716151344e0027df89c648408e7269f33af7111))
+
 ## [5.5.1](https://github.com/rsionnach/nthlayer-core/compare/v5.5.0...v5.5.1) (2026-12-23)
 
 
