@@ -133,8 +133,12 @@ class ManifestCatalogue:
 # slo.latency_p99), each with the JSON type the OpenAPI item declares.
 # workers' correlate compares trace edges against them [opensrm-sxur].
 # common's v2 parser checks availability as a Ratio but not latency_p99,
-# so a value of the wrong type is dropped (and logged) rather than served
-# against the schema, where correlate would raise on it.
+# and the legacy loader checks neither (its availability is a percentage,
+# 99.95), so a value of the wrong type, or an availability that is not a
+# finite 0-1 ratio, is dropped (and logged) rather than served: against
+# the schema, correlate would raise on it, and a percentage compared with
+# an observed ratio would flag every edge. A NaN would also fail the JSON
+# encoding of the whole /manifests list.
 _DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
     "availability": (int, float),
     "latency_p99": (str,),
@@ -153,7 +157,8 @@ def _dependency_to_dict(d: Any) -> dict[str, Any]:
         value = getattr(d.slo, key)
         if value is None:
             continue
-        if isinstance(value, bool) or not isinstance(value, types):
+        if (isinstance(value, bool) or not isinstance(value, types)
+                or (key == "availability" and not 0 <= value <= 1)):
             logger.warning("dependency_guarantee_dropped", dependency=d.name,
                            key=key, value_type=type(value).__name__)
             continue
