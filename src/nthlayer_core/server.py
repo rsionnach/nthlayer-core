@@ -218,6 +218,18 @@ def _unwrap_envelope(body: dict) -> tuple[dict | None, JSONResponse | None]:
     return data, None
 
 
+def _missing_strings(record: dict, required: tuple[str, ...]) -> list[str]:
+    """The *required* fields of *record* that are absent, null, not a string,
+    or blank (empty or whitespace only).
+
+    Every required field at intake is a string; a null one reached the
+    insert's NOT NULL constraint as a 500 [opensrm-22dt], and an empty id
+    stored a row no path can address [opensrm-h45f]. A non-blank value is
+    kept exactly as sent."""
+    return [f for f in required
+            if not isinstance(record.get(f), str) or not record[f].strip()]
+
+
 def _validate_required(
     record: dict,
     required: tuple[str, ...],
@@ -227,10 +239,9 @@ def _validate_required(
 ) -> JSONResponse | None:
     """Check required fields on the inner record. Returns 422 on miss.
 
-    A field that is null or not a string counts as missing: every required
-    field here is a string, and a null one reached the insert's NOT NULL
-    constraint as a 500 [opensrm-22dt]."""
-    missing = [f for f in required if not isinstance(record.get(f), str)]
+    A field that is null, not a string or blank counts as missing
+    (_missing_strings)."""
+    missing = _missing_strings(record, required)
     if missing:
         return JSONResponse(
             {
@@ -1224,36 +1235,51 @@ def _derive_priority(blast_radius: str | None, has_active_incident: bool) -> str
     return _PRIORITY_MAP.get((blast_radius, has_active_incident), _DEFAULT_PRIORITY)
 
 
+# The optional fields POST /cases checks when sent, with the JSON type each
+# must have: the stored creation strings [opensrm-eq8w], then the priority
+# inputs CaseCreate types [opensrm-h45f]. isinstance is exact for these: a
+# bool is not a str, and an int is not a bool.
+_CASE_OPTIONAL_FIELD_TYPES: dict[str, type] = {
+    **{f: str for f in CASE_OPTIONAL_STRING_FIELDS},
+    "blast_radius": str,
+    "has_active_incident": bool,
+}
+
+
 async def post_case(request: Request) -> JSONResponse:
     """Create a case from an underlying verdict."""
     body, err = await _parse_json_body(request)
     if err:
         return err
 
-    # A null or non-string required field is missing, as on POST /verdicts
-    # [opensrm-22dt]. An optional creation field, when sent, must be a string
-    # too: cases stores them as TEXT, so a number would read back as text and
-    # its own repeat would compare as a conflict [opensrm-eq8w].
+    # A null, non-string or blank required field is missing, as on POST
+    # /verdicts [opensrm-22dt, opensrm-h45f]. An optional creation field, when
+    # sent, must be a string too: cases stores them as TEXT, so a number would
+    # read back as text and its own repeat would compare as a conflict
+    # [opensrm-eq8w]. The priority inputs, when sent, must have the types
+    # CaseCreate declares: a list or object blast_radius made the priority
+    # lookup raise (unhashable), a 500 [opensrm-h45f].
     required = ("id", "kind", "created_at", "underlying_verdict")
-    missing = [f for f in required if not isinstance(body.get(f), str)]
+    missing = _missing_strings(body, required)
     if missing:
         return JSONResponse(
             {"error": "missing_fields", "detail": {"fields": missing}},
             status_code=422,
         )
-    not_strings = [f for f in CASE_OPTIONAL_STRING_FIELDS
-                   if body.get(f) is not None and not isinstance(body[f], str)]
-    if not_strings:
+    invalid = [f for f, kind in _CASE_OPTIONAL_FIELD_TYPES.items()
+               if body.get(f) is not None and not isinstance(body[f], kind)]
+    if invalid:
         return JSONResponse(
-            {"error": "case_invalid", "detail": {"fields": not_strings}},
+            {"error": "case_invalid", "detail": {"fields": invalid}},
             status_code=422,
         )
 
-    # Derive priority if not explicitly provided (null counts as not provided)
+    # Derive priority if not explicitly provided (null counts as not provided,
+    # for priority and for either input)
     if body.get("priority") is None:
         body["priority"] = _derive_priority(
             body.get("blast_radius"),
-            body.get("has_active_incident", False),
+            body.get("has_active_incident") or False,
         )
 
     try:

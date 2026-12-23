@@ -79,7 +79,9 @@ def _respond_case(**overrides) -> dict:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "underlying_verdict": "vrd-1",
         "service": "payment-api",
-        "blast_radius": "prod",
+        # respond passes its environment, "production" unless the verdict
+        # names one (correlate/worker.py, respond/worker.py:680).
+        "blast_radius": "production",
         "has_active_incident": True,
         "briefing": "payment-api: availability breach",
     }
@@ -167,8 +169,8 @@ class TestCaseIntake:
     async def test_a_null_priority_is_derived(self, client):
         resp = await client.post("/cases", json=_respond_case(priority=None))
         assert resp.status_code == 201
-        # respond's prod + active incident (core's _PRIORITY_MAP)
-        assert resp.json()["priority"] == server._derive_priority("prod", True)
+        # respond's production + active incident (core's _PRIORITY_MAP)
+        assert resp.json()["priority"] == "P0"
 
 
 # -- opensrm-eq8w items 1-3: one set of intake helpers --
@@ -210,3 +212,87 @@ class TestSharedHelpers:
         assert server.CHILD_TYPE is store_module.CHILD_TYPE == "outcome_resolution"
         assert server.CHILD_RELATION_KINDS is store_module.CHILD_RELATION_KINDS
         assert store_module.CHILD_RELATION_KINDS == {"outcome_of", "reverses"}
+
+
+# -- opensrm-h45f: priority inputs are typed; a blank required field is missing --
+
+
+class TestCasePriorityInputs:
+    @pytest.mark.parametrize("value", [["prod"], {"env": "prod"}, 3, True])
+    async def test_a_non_string_blast_radius_is_case_invalid(self, client, store, value):
+        # A list or object used to reach _PRIORITY_MAP's key lookup and raise
+        # TypeError (unhashable), answered 500.
+        resp = await client.post("/cases", json=_respond_case(blast_radius=value))
+        assert resp.status_code == 422
+        assert resp.json() == {"error": "case_invalid", "detail": {"fields": ["blast_radius"]}}
+        assert store.get_case("case-inc-payment-api-1") is None
+
+    @pytest.mark.parametrize("value", ["yes", 1, 0, ["x"]])
+    async def test_a_non_boolean_has_active_incident_is_case_invalid(
+        self, client, store, value
+    ):
+        resp = await client.post("/cases", json=_respond_case(has_active_incident=value))
+        assert resp.status_code == 422
+        assert resp.json() == {
+            "error": "case_invalid", "detail": {"fields": ["has_active_incident"]}}
+
+    async def test_they_are_refused_even_with_an_explicit_priority(self, client):
+        resp = await client.post("/cases", json=_respond_case(
+            priority="P1", blast_radius=["prod"], has_active_incident="yes"))
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["fields"] == ["blast_radius", "has_active_incident"]
+
+    @pytest.mark.parametrize("field", ["blast_radius", "has_active_incident"])
+    async def test_null_is_not_sent(self, client, field):
+        resp = await client.post("/cases", json=_respond_case(**{field: None}))
+        assert resp.status_code == 201
+        # No blast_radius derives the default P3; no incident flag reads as
+        # false, and production without an incident is P1 (_PRIORITY_MAP).
+        assert resp.json()["priority"] == {"blast_radius": "P3",
+                                           "has_active_incident": "P1"}[field]
+
+    async def test_staging_with_an_incident_is_p1(self, client):
+        resp = await client.post("/cases", json=_respond_case(blast_radius="staging"))
+        assert resp.json()["priority"] == "P1"
+
+
+_BLANKS = [pytest.param("", id="empty"), pytest.param("   ", id="spaces"),
+           pytest.param("\t\n", id="whitespace")]
+
+
+class TestBlankRequiredFields:
+    @pytest.mark.parametrize("field", ["id", "type", "created_at"])
+    @pytest.mark.parametrize("value", _BLANKS)
+    async def test_a_blank_verdict_field_is_missing(self, client, store, field, value):
+        body = {**_verdict_without_type(), "type": "action_request", field: value}
+        resp = await client.post("/verdicts", json=body)
+        assert resp.status_code == 422
+        assert resp.json()["error"] == "verdict_invalid"
+        assert resp.json()["detail"]["fields"] == [field]
+
+    @pytest.mark.parametrize("field", ["id", "service", "kind", "created_at"])
+    @pytest.mark.parametrize("value", _BLANKS)
+    async def test_a_blank_assessment_field_is_missing(self, client, field, value):
+        envelope = wrap_assessment({**_correlate_assessment(), field: value},
+                                   component="correlate")
+        resp = await client.post("/assessments", json=envelope)
+        assert resp.status_code == 422
+        assert resp.json()["error"] == "assessment_invalid"
+        assert resp.json()["detail"]["fields"] == [field]
+
+    @pytest.mark.parametrize("field", ["id", "kind", "created_at", "underlying_verdict"])
+    @pytest.mark.parametrize("value", _BLANKS)
+    async def test_a_blank_case_field_is_missing(self, client, store, field, value):
+        resp = await client.post("/cases", json=_respond_case(**{field: value}))
+        assert resp.status_code == 422
+        assert resp.json() == {"error": "missing_fields", "detail": {"fields": [field]}}
+
+    async def test_an_empty_id_leaves_no_row(self, client, store):
+        assert (await client.post("/cases", json=_respond_case(id=""))).status_code == 422
+        assert store.get_case("") is None
+
+    async def test_a_padded_id_is_kept_as_sent(self, client, store):
+        # Not blank, so accepted, and stored exactly as sent.
+        resp = await client.post("/cases", json=_respond_case(id=" case-1 "))
+        assert resp.status_code == 201
+        assert store.get_case(" case-1 ") is not None
