@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.6.4](https://github.com/rsionnach/nthlayer-core/compare/v5.6.3...v5.6.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* lease name contract and change-feed edge cases (opensrm-je63) ([9d61e97](https://github.com/rsionnach/nthlayer-core/commit/9d61e9782484f20579c2c519ef5c8b302971d100))
+
+
+### Code Refactoring
+
+* advisory fold-in for leases and the feed (opensrm-je63) ([7c74f9a](https://github.com/rsionnach/nthlayer-core/commit/7c74f9a7aa2c207322fa511f21e3a3130dfbab4d))
+
 ## [5.6.3](https://github.com/rsionnach/nthlayer-core/compare/v5.6.2...v5.6.3) (2026-12-23)
 
 
