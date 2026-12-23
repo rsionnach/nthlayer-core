@@ -192,8 +192,9 @@ def _as_ratio_if_legacy(key: str, value: object, source_format: SourceFormat) ->
     """*value* as served: a legacy-format availability is a percentage,
     divided by 100 to the ratio v2 declares [opensrm-2rdw]. Any other value,
     a value that is not a number, and an int too large for a float to hold
-    (the division would raise OverflowError, opensrm-sgyg) is returned as it
-    is, for _is_servable to judge."""
+    (the division would raise OverflowError, opensrm-sgyg) are returned as
+    they are, for _is_servable to judge; such an int is far outside 0-1, so
+    it is dropped."""
     if (key == "availability" and source_format == SourceFormat.LEGACY
             and isinstance(value, (int, float)) and not isinstance(value, bool)):
         try:
