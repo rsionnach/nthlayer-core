@@ -1357,7 +1357,8 @@ class Store(VerdictStore):
         )
 
     def noncanonical_counts(self) -> list[dict[str, Any]]:
-        """Every producer and release counted, newest release first [opensrm-5gpu]."""
+        """Every producer and release counted, most recently seen first, ties by
+        producer [opensrm-5gpu]."""
         rows = self._get_conn().execute(
             """SELECT producer, core_version, count, first_seen, last_seen,
                       last_reason, last_verdict_id
@@ -2068,7 +2069,8 @@ class Store(VerdictStore):
         reverses, annotates, cause; evidence and trigger do not). So no kept
         verdict names a pruned one by a retaining kind or by parent_ids.
         Only lifted change freezes are pruned; active freezes are always
-        preserved. rekor_anchors are never pruned.
+        preserved. rekor_anchors are never pruned. A change-feed (events) row
+        goes with the record it names, reported as ``events`` [opensrm-inf4].
 
         After the commit, logs ``core_retention_verdicts_kept`` with what the
         closure kept past the window (opensrm-lc9h).

@@ -139,7 +139,9 @@ contract, or violate the "core is the only writer" invariant.
    common's `RELATION_KINDS_RETAINING_TARGET` (verdict-wire-shape.md
    decision 3 as amended, opensrm-gz58, opensrm-ck42). Pinned by
    `TestRetentionGuards` and `test_relations.py::TestRetentionByKind` /
-   `TestRetentionClosure`. Do not relax these without an explicit spec
+   `TestRetentionClosure`. A change-feed row goes with the record it names
+   (opensrm-inf4). The server runs retention at startup and every
+   `NTHLAYER_RETENTION_INTERVAL_SECONDS` (`server._lifespan`). Do not relax these without an explicit spec
    change.
 
 10. **A declared dependency range must admit exactly the versions tested.**

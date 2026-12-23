@@ -430,7 +430,8 @@ Core-specific methods (not on the VerdictStore ABC):
   `release_named_lease(name, holder)` → (`LEASE_RELEASED` | `LEASE_HELD` |
   `LEASE_NOT_FOUND`, row or None); `get_named_lease(name)` → row or None once
   expired. Each in one write transaction [opensrm-s85o].
-- `put_verdict_once(verdict)`, `put_assessment_once(assessment)`,
+- `put_verdict_once(verdict, *, noncanonical=None)` (with `noncanonical`, the
+  POST is counted in the same transaction, opensrm-5gpu), `put_assessment_once(assessment)`,
   `put_case_once(case, recorded_by=)` → `PUT_CREATED` / `PUT_DUPLICATE`,
   raising `RecordConflict(kind, record_id)` for the same id with different
   content [opensrm-rmf9]: the read and the insert in one write transaction,
@@ -505,7 +506,12 @@ Core-specific methods (not on the VerdictStore ABC):
 - `run_retention(retention=None)` → `dict[str, int]` — prune expired
   rows per policy. Defaults: verdicts/cases=365d,
   assessments/change_freezes/suppressions=90d, heartbeats=1d; raises
-  `ValueError` if any window < 1.
+  `ValueError` if any window < 1. The result also has `events`: change-feed
+  rows deleted with the records they name [opensrm-inf4].
+- `ping()` — raises unless the store answers a read (`GET /ready`,
+  opensrm-inf4).
+- `noncanonical_counts()` → `list[dict]` — the `noncanonical_verdicts` rows,
+  most recently seen first [opensrm-5gpu].
 - `table_exists(name)` → `bool`.
 - `close()` — releases thread-local connection.
 

@@ -522,7 +522,7 @@ def _noncanonical(record: dict, envelope: dict | None) -> Noncanonical | None:
 
 async def get_noncanonical_verdicts(request: Request) -> JSONResponse:
     """The count of accepted non-canonical POST /verdicts bodies, per producer
-    and core release, newest first [opensrm-5gpu]. ``core_version`` is this
+    and core release, most recently seen first [opensrm-5gpu]. ``core_version`` is this
     server's release: enforcement (opensrm-8qnc) waits for a release with no
     row."""
     try:
@@ -1802,7 +1802,9 @@ def retention_interval() -> int:
     turns the schedule off; at most a year. Anything else raises ValueError, which stops
     startup rather than serving a store that is never pruned
     [opensrm-inf4]."""
-    raw = os.environ.get("NTHLAYER_RETENTION_INTERVAL_SECONDS")  # = RETENTION_INTERVAL_ENV
+    # Spelled out, not RETENTION_INTERVAL_ENV: the deploying.md parity test
+    # (test_deploying_doc_parity.py) finds env vars by their literal lookup.
+    raw = os.environ.get("NTHLAYER_RETENTION_INTERVAL_SECONDS")
     if raw is None:
         return DEFAULT_RETENTION_INTERVAL
     try:
