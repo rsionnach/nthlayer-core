@@ -41,7 +41,7 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.9.0"
+SCHEMA_VERSION = "1.10.0"
 
 _log = structlog.get_logger(__name__)
 
@@ -81,6 +81,40 @@ CREATE TABLE IF NOT EXISTS changes (
 );
 CREATE INDEX IF NOT EXISTS idx_changes_service_occurred ON changes(service, occurred_at);
 """
+
+
+# The change feed [opensrm-8fn6, schema 1.10.0]: one row per verdict,
+# assessment and case write, in the write's own transaction, so ``seq`` is the
+# commit order and a cursor on it cannot skip a committed row the way a
+# created_at cursor can (workers-event-triggered-reconcilers.md, item 1).
+# AUTOINCREMENT, so a seq is never reused even after the newest row goes.
+_EVENTS_DDL = """
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    op TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_kind_seq ON events(kind, seq);
+"""
+
+# Every kind _record_event is called with; GET /events refuses any other.
+EVENT_KINDS = ("verdict", "assessment", "case")
+EVENT_CREATED = "created"
+EVENT_UPDATED = "updated"
+
+
+def _now_key() -> str:
+    return utc_key(datetime.now(timezone.utc).isoformat())
+
+
+def _record_event(conn: sqlite3.Connection, kind: str, record_id: str, op: str) -> None:
+    """Append one feed row inside the caller's write transaction."""
+    conn.execute(
+        "INSERT INTO events (kind, record_id, op, at) VALUES (?, ?, ?, ?)",
+        (kind, record_id, op, _now_key()),
+    )
 
 
 class ChangeConflict(Exception):
@@ -154,11 +188,11 @@ _TIME_KEY_COLUMNS = (
 )
 
 
-def _predates_time_keys(version: str | None) -> bool:
-    """Whether a store's recorded schema version is older than 1.9.0.
+def _predates(version: str | None, floor: tuple[int, int, int]) -> bool:
+    """Whether a store's recorded schema version is older than ``floor``.
 
     None (a new database, whose tables are empty) and anything that does not
-    read as X.Y.Z count as older: the re-key is idempotent, so running it
+    read as X.Y.Z count as older: each re-key is idempotent, so running it
     needlessly costs one scan and nothing else.
     """
     if version is None:
@@ -166,7 +200,33 @@ def _predates_time_keys(version: str | None) -> bool:
     parts = version.split(".")
     if len(parts) != 3 or not all(part.isdigit() for part in parts):
         return True
-    return tuple(int(part) for part in parts) < (1, 9, 0)
+    return tuple(int(part) for part in parts) < floor
+
+
+def _predates_time_keys(version: str | None) -> bool:
+    """Whether a store's recorded schema version is older than 1.9.0."""
+    return _predates(version, (1, 9, 0))
+
+
+# Named leases [opensrm-s85o, schema 1.10.0]: one holder per name, expiring
+# unless renewed (workers-event-triggered-reconcilers.md item 3). The times
+# are utc_key text from the server's clock, so text order is time order.
+_LEASES_DDL = """
+CREATE TABLE IF NOT EXISTS leases (
+    name TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    acquired_at TEXT NOT NULL,
+    renewed_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    recorded_by TEXT
+);
+"""
+
+LEASE_GRANTED = "granted"
+LEASE_RENEWED = "renewed"
+LEASE_HELD = "held"
+LEASE_RELEASED = "released"
+LEASE_NOT_FOUND = "not_found"
 
 
 # Store.put_*_once results [opensrm-rmf9].
@@ -435,7 +495,20 @@ class Store(VerdictStore):
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._local = threading.local()
+        self._event_listeners: list[Callable[[], None]] = []
+        self._seq_lock = threading.Lock()
+        # The newest seq listeners have heard of. _init_schema's migrating
+        # write_transaction moves it to the feed's end, so a reopened store
+        # does not announce rows written before it opened.
+        self._notified_seq = 0
         self._init_schema()
+
+    def add_event_listener(self, listener: Callable[[], None]) -> None:
+        """Call ``listener`` after each commit that appended to the change
+        feed, on the committing thread; GET /events uses it to wake its
+        long-polls [opensrm-8fn6]. A listener that raises is logged, never
+        undoes the write."""
+        self._event_listeners.append(listener)
 
     def _get_conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -496,6 +569,34 @@ class Store(VerdictStore):
             # idempotent anyway. Content is not touched.
             if _predates_time_keys(self._stored_schema_version(conn)):
                 self._rekey_time_columns(conn)
+            # 1.9.0 -> 1.10.0 (opensrm-8fn6): the change feed. Created and
+            # backfilled in one transaction, so a cursor from 0 reads the
+            # history in order before any new write. After the 1.9.0 re-key
+            # above: the backfill orders by, and copies, the keyed created_at.
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
+            ).fetchone()
+            if exists is None:
+                for statement in _EVENTS_DDL.split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
+                self._backfill_events(conn)
+            # 1.9.0 -> 1.10.0 (opensrm-s85o): named leases, new; and a case
+            # lease's expiry as _time_key's UTC text, compared as such, where
+            # it was stored as sent: an offset other than +00:00 compared by
+            # its local text and granted a lease twice.
+            for statement in _LEASES_DDL.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            if _predates(self._stored_schema_version(conn), (1, 10, 0)):
+                rows = conn.execute(
+                    "SELECT id, lease_expires_at AS t FROM cases WHERE lease_expires_at IS NOT NULL"
+                ).fetchall()
+                for row in rows:
+                    keyed = _time_key(row["t"])
+                    if keyed != row["t"]:
+                        conn.execute(
+                            "UPDATE cases SET lease_expires_at = ? WHERE id = ?", (keyed, row["id"]))
 
     @staticmethod
     def _stored_schema_version(conn: sqlite3.Connection) -> str | None:
@@ -518,6 +619,25 @@ class Store(VerdictStore):
                         f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
                         (keyed, row["rk"]),
                     )
+
+    @staticmethod
+    def _backfill_events(conn: sqlite3.Connection) -> None:
+        """One ``created`` row per verdict, assessment and case stored before
+        1.10.0, in created_at order (ties: verdicts, assessments, cases, then
+        rowid). Lifecycle changes made before 1.10.0 are not replayed: a
+        consumer reads a case's current state when it fetches it."""
+        rows = conn.execute(
+            "SELECT kind, record_id, at FROM ("
+            " SELECT 'verdict' AS kind, id AS record_id, created_at AS at, 0 AS k, rowid AS r"
+            " FROM verdicts"
+            " UNION ALL SELECT 'assessment', id, created_at, 1, rowid FROM assessments"
+            " UNION ALL SELECT 'case', id, created_at, 2, rowid FROM cases"
+            ") ORDER BY at, k, r"
+        ).fetchall()
+        conn.executemany(
+            "INSERT INTO events (kind, record_id, op, at) VALUES (?, ?, ?, ?)",
+            [(row["kind"], row["record_id"], EVENT_CREATED, row["at"]) for row in rows],
+        )
 
     @staticmethod
     def _backfill_relations(conn: sqlite3.Connection) -> None:
@@ -559,10 +679,43 @@ class Store(VerdictStore):
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
+            # Read after the caller's statements, never before: the first
+            # statement inside the lock is the caller's own (record_override's
+            # read, pinned by test_override_child). The lock is held, so no
+            # other writer moves the feed between this read and COMMIT.
+            seq = self._last_seq(conn)
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
+        with self._seq_lock:
+            changed = seq > self._notified_seq
+            if changed:
+                self._notified_seq = seq
+        if changed:
+            self._notify_event_listeners()
+
+    @staticmethod
+    def _last_seq(conn: sqlite3.Connection) -> int:
+        """The newest seq ever assigned, 0 before the first.
+
+        sqlite_sequence exists once any AUTOINCREMENT table does; core's
+        suppressions table has always been one, so every store core wrote
+        has it. The guard is for a database that has none, read before the
+        events table exists (the migrating transaction's own commit)."""
+        try:
+            row = conn.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+        except sqlite3.OperationalError:
+            return 0
+        return 0 if row is None else row[0]
+
+    def _notify_event_listeners(self) -> None:
+        for listener in self._event_listeners:
+            try:
+                listener()
+            except Exception as exc:  # a waker must never fail a committed write
+                _log.warning("core_event_listener_failed", error=str(exc))
 
     # -- VerdictStore ABC implementation (opensrm-jmy.18 B0) --
     # These methods satisfy the VerdictStore interface nthlayer-common
@@ -734,6 +887,7 @@ class Store(VerdictStore):
         self._populate_lineage(conn, vid, parent_ids)
         for relation in relations:
             _insert_relation(conn, vid, relation)
+        _record_event(conn, "verdict", vid, EVENT_CREATED)
 
     def _populate_lineage(
         self, conn: sqlite3.Connection, descendant_id: str, parent_ids: list[str]
@@ -1115,6 +1269,7 @@ class Store(VerdictStore):
                 json.dumps(assessment),
             ),
         )
+        _record_event(conn, "assessment", assessment["id"], EVENT_CREATED)
 
     # -- Idempotent puts (opensrm-rmf9) --
 
@@ -1307,6 +1462,7 @@ class Store(VerdictStore):
                 recorded_by,
             ),
         )
+        _record_event(conn, "case", case["id"], EVENT_CREATED)
 
     def acquire_lease(
         self, case_id: str, holder: str, expires_at: str, *, recorded_by: str | None = None,
@@ -1318,16 +1474,19 @@ class Store(VerdictStore):
         ``recorded_by`` (the principal that took it) is kept beside
         ``lease_holder`` and cleared with it.
         """
-        now = datetime.now(timezone.utc).isoformat()
+        now = _now_key()
         with self.write_transaction() as conn:
             result = conn.execute(
                 """UPDATE cases SET lease_holder = ?, lease_expires_at = ?,
                    lease_recorded_by = ?, state = 'leased'
                    WHERE id = ? AND state IN ('pending', 'leased')
                    AND (lease_holder IS NULL OR lease_expires_at <= ?)""",
-                (holder, expires_at, recorded_by, case_id, now),
+                (holder, _time_key(expires_at), recorded_by, case_id, now),
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False
+            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            return True
 
     def release_lease(self, case_id: str) -> bool:
         """Release a lease. Only releases if case is in 'leased' state. Returns True if released."""
@@ -1337,7 +1496,10 @@ class Store(VerdictStore):
                 "state = 'pending' WHERE id = ? AND state = 'leased'",
                 (case_id,),
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False
+            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            return True
 
     def resolve_case(
         self, case_id: str, resolution_id: str, *, recorded_by: str | None = None,
@@ -1350,7 +1512,94 @@ class Store(VerdictStore):
                 "WHERE id = ? AND state != 'resolved'",
                 (resolution_id, recorded_by, case_id),
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False
+            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            return True
+
+    # -- Named leases (opensrm-s85o) --
+
+    def acquire_named_lease(
+        self, name: str, holder: str, ttl_seconds: int, *, recorded_by: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Take or renew the lease ``name`` for ``ttl_seconds`` from now.
+
+        One write transaction from the read to the write: LEASE_GRANTED when
+        no one holds it (none, or expired), LEASE_RENEWED when ``holder``
+        already does (``acquired_at`` kept), LEASE_HELD with the current row,
+        unchanged, when someone else does. Expiry is the server's clock plus
+        the TTL, so no caller's clock decides who holds a lease.
+        """
+        now = datetime.now(timezone.utc)
+        now_key = utc_key(now.isoformat())
+        expires_key = utc_key((now + timedelta(seconds=ttl_seconds)).isoformat())
+        with self.write_transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+            if row is not None and row["expires_at"] > now_key and row["holder"] != holder:
+                return LEASE_HELD, dict(row)
+            if row is not None and row["expires_at"] > now_key:
+                conn.execute(
+                    "UPDATE leases SET renewed_at = ?, expires_at = ?, recorded_by = ? WHERE name = ?",
+                    (now_key, expires_key, recorded_by, name),
+                )
+                result = LEASE_RENEWED
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO leases"
+                    " (name, holder, acquired_at, renewed_at, expires_at, recorded_by)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (name, holder, now_key, now_key, expires_key, recorded_by),
+                )
+                result = LEASE_GRANTED
+            stored = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+        return result, dict(stored)
+
+    def release_named_lease(self, name: str, holder: str) -> tuple[str, dict[str, Any] | None]:
+        """Give up the lease ``name``: LEASE_RELEASED when ``holder`` held it,
+        LEASE_HELD (with the row, unchanged) when someone else does,
+        LEASE_NOT_FOUND when no one does (none, or expired)."""
+        now_key = _now_key()
+        with self.write_transaction() as conn:
+            row = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+            if row is None or row["expires_at"] <= now_key:
+                return LEASE_NOT_FOUND, None
+            if row["holder"] != holder:
+                return LEASE_HELD, dict(row)
+            conn.execute("DELETE FROM leases WHERE name = ?", (name,))
+            return LEASE_RELEASED, None
+
+    def get_named_lease(self, name: str) -> dict[str, Any] | None:
+        """The lease ``name`` while someone holds it; None once it expired."""
+        row = self._get_conn().execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+        if row is None or row["expires_at"] <= _now_key():
+            return None
+        return dict(row)
+
+    # -- Change feed (opensrm-8fn6) --
+
+    def events_after(
+        self, after: int, *, kinds: tuple[str, ...] | None = None, limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """The feed rows with seq > ``after``, oldest first, at most ``limit``;
+        ``kinds`` (a subset of EVENT_KINDS) narrows them. Each is
+        ``{seq, kind, id, op, at}``: a reference, so a consumer reads the
+        record through its own route and sees reads' derived view."""
+        sql = "SELECT seq, kind, record_id, op, at FROM events WHERE seq > ?"
+        params: list[Any] = [after]
+        if kinds:
+            sql += f" AND kind IN ({', '.join('?' for _ in kinds)})"
+            params.extend(kinds)
+        sql += " ORDER BY seq LIMIT ?"
+        params.append(limit)
+        rows = self._get_conn().execute(sql, params).fetchall()
+        return [
+            {"seq": r["seq"], "kind": r["kind"], "id": r["record_id"], "op": r["op"], "at": r["at"]}
+            for r in rows
+        ]
+
+    def last_seq(self) -> int:
+        """The newest seq assigned, 0 for an empty feed."""
+        return self._last_seq(self._get_conn())
 
     def get_case(self, case_id: str) -> dict[str, Any] | None:
         conn = self._get_conn()
@@ -1364,8 +1613,11 @@ class Store(VerdictStore):
     def _apply_effective_state(case: dict[str, Any]) -> dict[str, Any]:
         """Compute effective state: expired leases revert to pending."""
         if case["state"] == "leased" and case.get("lease_expires_at"):
-            now = datetime.now(timezone.utc).isoformat()
-            if case["lease_expires_at"] <= now:
+            # Both sides utc_key text [opensrm-s85o]: acquire_lease keys the
+            # column and 1.10.0 re-keyed rows written before it. now is keyed
+            # too: a bare isoformat() drops the microseconds on a whole
+            # second, and "…00+00:00" sorts before "…00.000000+00:00".
+            if case["lease_expires_at"] <= _now_key():
                 case["state"] = "pending"
                 case["lease_holder"] = None
                 case["lease_expires_at"] = None

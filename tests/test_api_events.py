@@ -1,0 +1,221 @@
+"""GET /events, the change feed's route [opensrm-8fn6].
+
+Decision workers-event-triggered-reconcilers.md item 1:
+``GET /events?after=<seq>&kinds=<...>&wait=<s>`` returns the rows after
+``seq`` in order, long-polling up to ``wait`` seconds when there are none.
+These pin the cursor (``next``), the filters, the 422s, and that a long-poll
+answers as soon as a write lands rather than at its deadline.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime, timezone
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from nthlayer_common.verdicts.models import Judgment, Outcome, Producer, Subject, Verdict
+from nthlayer_common.verdicts.serialise import to_dict
+
+import nthlayer_core.server as server
+from nthlayer_core.server import app, set_store
+from nthlayer_core.store import Store
+
+T0 = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "core.db")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+async def client(store):
+    set_store(store)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+    set_store(None)
+
+
+def _verdict(vid: str) -> dict:
+    return to_dict(Verdict(
+        id=vid, version=1, timestamp=T0,
+        producer=Producer(system="respond"),
+        subject=Subject(type="triage", ref="checkout", summary="error rate up", service="checkout"),
+        judgment=Judgment(action="flag", confidence=0.9),
+        outcome=Outcome(status="pending"),
+        verdict_type="triage",
+        service="checkout",
+    ))
+
+
+def _snapshot(aid: str) -> dict:
+    return {"id": aid, "service": "checkout", "kind": "correlation_snapshot",
+            "created_at": T0.isoformat(), "data": {"parent_ids": []}}
+
+
+def _case(cid: str) -> dict:
+    return {"id": cid, "kind": "approval_required", "priority": "P2",
+            "created_at": T0.isoformat(), "underlying_verdict": "v1"}
+
+
+def _ids(body: dict) -> list[str]:
+    return [e["id"] for e in body["events"]]
+
+
+class TestReading:
+    async def test_rows_after_the_cursor_and_next(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        store.put_assessment(_snapshot("a1"))
+        store.put_case(_case("c1"))
+        body = (await client.get("/events")).json()
+        assert _ids(body) == ["v1", "a1", "c1"]
+        assert body["next"] == 3
+        assert body["events"][0] == {**body["events"][0], "seq": 1, "kind": "verdict", "op": "created"}
+        again = (await client.get("/events", params={"after": 1})).json()
+        assert (_ids(again), again["next"]) == (["a1", "c1"], 3)
+
+    async def test_no_rows_keeps_the_cursor(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        assert (await client.get("/events", params={"after": 1})).json() == {"events": [], "next": 1}
+        assert (await client.get("/events", params={"after": 9})).json() == {"events": [], "next": 9}
+
+    async def test_kinds_repeated_or_comma_separated(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        store.put_assessment(_snapshot("a1"))
+        store.put_case(_case("c1"))
+        comma = (await client.get("/events", params={"kinds": "case,verdict"})).json()
+        repeated = (await client.get("/events", params=[("kinds", "case"), ("kinds", "verdict")])).json()
+        assert _ids(comma) == _ids(repeated) == ["v1", "c1"]
+
+    async def test_limit_pages_by_next(self, client, store):
+        for i in range(5):
+            store.put_verdict(_verdict(f"v{i}"))
+        first = (await client.get("/events", params={"limit": 2})).json()
+        second = (await client.get("/events", params={"limit": 2, "after": first["next"]})).json()
+        assert (_ids(first), _ids(second)) == (["v0", "v1"], ["v2", "v3"])
+
+    async def test_a_case_lease_is_an_updated_row(self, client, store):
+        assert (await client.post("/cases", json=_case("c1"))).status_code == 201
+        lease = {"holder": "alice", "expires_at": "2999-01-01T00:00:00+00:00"}
+        assert (await client.put("/cases/c1/lease", json=lease)).status_code == 200
+        body = (await client.get("/events")).json()
+        assert [(e["id"], e["op"]) for e in body["events"]] == [("c1", "created"), ("c1", "updated")]
+
+
+# Each malformed parameter, by name; the guard keeps the list from going empty.
+INVALID = [
+    ({"after": "-1"}, "after"),
+    ({"after": "x"}, "after"),
+    ({"after": str(2**63)}, "after"),
+    ({"limit": "0"}, "limit"),
+    ({"limit": "x"}, "limit"),
+    ({"wait": "-1"}, "wait"),
+    ({"wait": "x"}, "wait"),
+    ({"kinds": "change"}, "kinds"),
+    ({"kinds": ","}, "kinds"),
+]
+assert len(INVALID) == 9
+
+
+@pytest.mark.parametrize("params, param", INVALID)
+async def test_a_malformed_parameter_is_422(client, params, param):
+    resp = await client.get("/events", params=params)
+    assert resp.status_code == 422
+    assert resp.json()["error"] == "invalid_parameter"
+    assert resp.json()["detail"]["param"] == param
+
+
+class TestLongPoll:
+    async def test_answers_at_once_when_rows_exist(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        started = time.monotonic()
+        body = (await client.get("/events", params={"wait": 30})).json()
+        assert _ids(body) == ["v1"]
+        assert time.monotonic() - started < 1
+
+    async def test_a_write_wakes_a_waiting_call(self, client, store, monkeypatch):
+        # A poll interval longer than the test, so only the waker can answer it.
+        monkeypatch.setattr(server, "EVENTS_POLL_SECONDS", 30.0)
+
+        async def write_soon():
+            await asyncio.sleep(0.2)
+            store.put_verdict(_verdict("v1"))
+
+        started = time.monotonic()
+        resp, _ = await asyncio.gather(client.get("/events", params={"wait": 10}), write_soon())
+        assert _ids(resp.json()) == ["v1"]
+        assert time.monotonic() - started < 5
+
+    async def test_a_write_of_another_kind_does_not_answer_a_filtered_wait(self, client, store):
+        async def write_soon():
+            await asyncio.sleep(0.1)
+            store.put_assessment(_snapshot("a1"))
+            await asyncio.sleep(0.3)
+            store.put_verdict(_verdict("v1"))
+
+        resp, _ = await asyncio.gather(
+            client.get("/events", params={"wait": 10, "kinds": "verdict"}), write_soon())
+        assert (_ids(resp.json()), resp.json()["next"]) == (["v1"], 2)
+
+    async def test_the_wait_runs_out_empty(self, client, store):
+        store.put_verdict(_verdict("v1"))
+        started = time.monotonic()
+        body = (await client.get("/events", params={"after": 1, "wait": 1})).json()
+        assert body == {"events": [], "next": 1}
+        assert 0.9 <= time.monotonic() - started < 5
+
+    async def test_a_write_by_another_store_is_seen_by_polling(self, client, store, monkeypatch):
+        """The waker hears this process's Store only; a write by another
+        connection to the file is picked up by the poll."""
+        monkeypatch.setattr(server, "EVENTS_POLL_SECONDS", 0.1)
+        other = Store(store.path)
+
+        async def write_soon():
+            await asyncio.sleep(0.2)
+            other.put_verdict(_verdict("v1"))
+
+        try:
+            started = time.monotonic()
+            resp, _ = await asyncio.gather(client.get("/events", params={"wait": 10}), write_soon())
+            assert _ids(resp.json()) == ["v1"]
+            assert time.monotonic() - started < 5
+        finally:
+            other.close()
+
+    async def test_wait_above_the_cap_is_clamped(self, client, store, monkeypatch):
+        monkeypatch.setattr(server, "EVENTS_WAIT_CAP", 1)
+        store.put_verdict(_verdict("v1"))
+        # Bounded, so an unclamped wait fails here rather than hanging.
+        resp = await asyncio.wait_for(
+            client.get("/events", params={"after": 1, "wait": 999}), timeout=5)
+        assert resp.json() == {"events": [], "next": 1}
+
+
+async def test_long_polls_attach_one_listener_per_store(client, store):
+    """Every waiting call goes through attach; the store keeps one listener."""
+    before = len(store._event_listeners)
+    for _ in range(3):
+        await client.get("/events", params={"wait": 1, "after": 0})
+    assert len(store._event_listeners) == before + 1
+
+
+async def test_limit_above_the_cap_is_clamped(client, store):
+    conn = store._get_conn()
+    conn.executemany(
+        "INSERT INTO events (kind, record_id, op, at) VALUES ('verdict', ?, 'created', ?)",
+        [(f"v{i}", T0.isoformat()) for i in range(server.LIMIT_CAP + 1)],
+    )
+    body = (await client.get("/events", params={"limit": 5000})).json()
+    assert len(body["events"]) == server.LIMIT_CAP == 1000
+    assert body["next"] == 1000
+
+
+def test_a_waiter_on_a_closed_loop_does_not_break_notify():
+    waiters = server._FeedWaiters()
+    closed = asyncio.new_event_loop()
+    closed.close()
+    waiters._waiters.add((closed, asyncio.Event()))
+    waiters.notify()  # raises RuntimeError without the guard

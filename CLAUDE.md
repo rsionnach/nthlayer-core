@@ -166,6 +166,21 @@ contract, or violate the "core is the only writer" invariant.
     alone cuts no release and ships with this repo's next real change; a
     `fix:` bump cuts a release that changes nothing for anyone [opensrm-nkve].
 
+11. **The change feed is written in the write's own transaction.** Every
+    verdict, assessment and case insert, and each case lease, release and
+    resolve, appends its `events` row inside the same `write_transaction`
+    (`_record_event` in `_insert_verdict`, `_insert_assessment`,
+    `_insert_case` and the case lifecycle methods), so `seq` is commit order
+    and a cursor never skips a committed row [opensrm-8fn6]. A new write
+    path for those kinds goes through those helpers. Do not append a feed row
+    outside the write's transaction.
+
+12. **Leases are decided in one transaction on core's clock.**
+    `acquire_named_lease` and `release_named_lease` read and write under one
+    `BEGIN IMMEDIATE`; expiry is core's clock plus the TTL, as UTC text, and a
+    case lease's caller-sent expiry is keyed with `_time_key` before it is
+    stored or compared [opensrm-s85o]. Do not compare lease times as sent.
+
 ## Where to find detail
 
 - **OpenAPI 3.1 spec for the HTTP API**: `docs/api/openapi.json`
