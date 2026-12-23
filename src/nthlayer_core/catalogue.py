@@ -153,10 +153,14 @@ _DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
 def _is_servable(key: str, value: object) -> bool:
     """Whether a guarantee value may be served: the JSON type the OpenAPI
     item declares for *key* (a bool is not a number here), and, for
-    availability, a finite ratio from 0 to 1."""
+    availability, a finite ratio from 0 to 1. An int is compared exactly,
+    never converted: one too large for a float would raise OverflowError
+    in math.isfinite [opensrm-sgyg]."""
     if isinstance(value, bool) or not isinstance(value, _DEPENDENCY_SLO_TYPES[key]):
         return False
     if key == "availability":
+        if isinstance(value, int):
+            return 0 <= value <= 1
         return math.isfinite(value) and 0 <= value <= 1
     return True
 
@@ -187,11 +191,15 @@ def _dependency_type(d: Dependency) -> str:
 def _as_ratio_if_legacy(key: str, value: object, source_format: SourceFormat) -> object:
     """*value* as served: a legacy-format availability is a percentage,
     divided by 100 to the ratio v2 declares [opensrm-2rdw]. Any other value,
-    and a value that is not a number, is returned as it is, for
-    _is_servable to judge."""
+    a value that is not a number, and an int too large for a float to hold
+    (the division would raise OverflowError, opensrm-sgyg) is returned as it
+    is, for _is_servable to judge."""
     if (key == "availability" and source_format == SourceFormat.LEGACY
             and isinstance(value, (int, float)) and not isinstance(value, bool)):
-        return value / 100.0
+        try:
+            return value / 100.0
+        except OverflowError:
+            return value
     return value
 
 

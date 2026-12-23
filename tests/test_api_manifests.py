@@ -1006,6 +1006,29 @@ class TestLegacyDependencyGuarantees:
         dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
         assert "slo" not in dep
 
+    async def test_an_int_too_large_for_a_float_is_dropped(
+        self, client, catalogue, specs_dir
+    ):
+        # common's _legacy_dependency_slo reads availability unchecked, and
+        # YAML loads a 401-digit literal as an int, which no float can hold:
+        # dividing it by 100 raises OverflowError, and so does math.isfinite.
+        # Unguarded, it escaped the catalogue's load (whose pre-serialisation
+        # catches only the load errors it names) as well as the listing. It
+        # is dropped and logged like any other value out of range, and the
+        # listing and the dependency's other guarantee are still served
+        # [opensrm-sgyg]. (common's v2 parser refuses such an
+        # expected_availability at load, in v6.3.0 and later, so only the
+        # legacy format reaches core with one.) Logged once per
+        # serialisation, at load and per listing, hence a set.
+        with structlog.testing.capture_logs() as logs:
+            dep = await self._served(client, catalogue, specs_dir,
+                                     {"availability": 10**400, "latency_p99": "200ms"})
+        assert dep["slo"] == {"latency_p99": "200ms"}
+        dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
+        assert dropped
+        assert {(e["dependency"], e["key"], e["value_type"]) for e in dropped} == {
+            ("ledger", "availability", "int")}
+
     async def test_a_ratio_looking_value_is_still_a_percentage(
         self, client, catalogue, specs_dir
     ):
