@@ -62,6 +62,7 @@ from nthlayer_core.auth import (
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
 from nthlayer_core.store import (
     CHILD_RELATION_KINDS,
+    CASE_OPTIONAL_STRING_FIELDS,
     CHILD_TYPE,
     COMPONENT_STATE_RESERVED_KEY,
     EVENT_KINDS,
@@ -165,9 +166,9 @@ async def _parse_json_body(request: Request) -> tuple[dict | None, JSONResponse 
 # CloudEvents auto-detect on POST /verdicts and /assessments.
 # Body with top-level ``specversion`` -> unwrap envelope before validation;
 # without -> treat as raw record (v1.5 back-compat). 400=envelope_invalid,
-# 422=verdict_invalid (POST /verdicts) or assessment_invalid (POST
-# /assessments), CLAUDE.md hard rule 4; envelope_version null|"1.0" lets callers distinguish
-# transport from domain errors.
+# 422=verdict_invalid (POST /verdicts) or assessment_invalid
+# (POST /assessments), CLAUDE.md hard rule 4; envelope_version
+# null|"1.0" lets callers distinguish transport from domain errors.
 # See docs/superpowers/decisions/envelope-contract-auto-detect-to-mandatory.md
 
 _ENVELOPE_REQUIRED_ATTRS = ("specversion", "type", "source", "id")
@@ -1221,10 +1222,6 @@ def _derive_priority(blast_radius: str | None, has_active_incident: bool) -> str
     if blast_radius is None:
         return _DEFAULT_PRIORITY
     return _PRIORITY_MAP.get((blast_radius, has_active_incident), _DEFAULT_PRIORITY)
-
-
-# POST /cases fields that, when sent, must be strings [opensrm-eq8w].
-CASE_OPTIONAL_STRING_FIELDS = ("priority", "service", "briefing")
 
 
 async def post_case(request: Request) -> JSONResponse:

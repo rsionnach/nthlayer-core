@@ -448,8 +448,9 @@ Core-specific methods (not on the VerdictStore ABC):
   duplicate before the outcome in effect is checked, and only `pending`
   (`OPEN_FOR_OUTCOME`) is open. `build_child` gets the derived read.
 - `put_assessment` / `get_assessment` / `query_assessments`.
-- `put_change(change)` → `"created" | "duplicate"`, raises `ChangeConflict`
-  (check and insert in one `BEGIN IMMEDIATE`); `query_changes(*, services,
+- `put_change(change)` → `PUT_CREATED` / `PUT_DUPLICATE`, raises
+  `ChangeConflict`, a `RecordConflict` of kind `change` (opensrm-eq8w; check
+  and insert in one `BEGIN IMMEDIATE`); `query_changes(*, services,
   occurred_after, occurred_before, environment, limit, offset)` →
   `(rows, truncated)`, raises `ValueError` on a bound without a timezone or
   empty `services` [opensrm-l6qh.2].

@@ -265,10 +265,18 @@ _RECORD_CORE_STAMPS = frozenset({"recorded_by"})
 _CHANGE_CORE_STAMPS = frozenset({"received_at", "recorded_by"})
 
 # A case's fields as created, in its columns; the rest is its lifecycle.
-# The first four are required (POST /cases refuses a body without them).
+# The first four are present whenever the store sees a case: POST /cases
+# requires kind, created_at and underlying_verdict, and derives priority
+# when it is not sent (server.post_case).
 _CASE_CREATION_FIELDS = (
     "kind", "priority", "created_at", "underlying_verdict", "service", "briefing")
 _CASE_OPTIONAL_CREATION_FIELDS = frozenset({"service", "briefing"})
+# The creation fields POST /cases may leave out but, when sent, must send as
+# strings: the store's optional ones, and priority, which it derives when
+# absent [opensrm-eq8w].
+CASE_OPTIONAL_STRING_FIELDS = tuple(
+    f for f in _CASE_CREATION_FIELDS
+    if f == "priority" or f in _CASE_OPTIONAL_CREATION_FIELDS)
 
 # What reads count as an outcome or reversal child (Store._with_derived's
 # SQL names the same kinds and type): a relation of these kinds, or a legacy
