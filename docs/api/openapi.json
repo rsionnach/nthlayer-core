@@ -4145,9 +4145,6 @@
                     },
                     "latency_p99": {
                       "type": "string"
-                    },
-                    "throughput": {
-                      "type": "string"
                     }
                   },
                   "additionalProperties": false

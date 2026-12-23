@@ -896,11 +896,23 @@ class TestDependencyGuarantees:
         assert 0 < slo.get("availability") <= 1
         assert slo.get("latency_p99").endswith("ms")
 
+    @pytest.mark.parametrize("missing", ["name", "type", "critical"])
+    def test_the_schema_requires_name_type_and_critical(self, missing):
+        dep_schema = OPENAPI["components"]["schemas"]["Manifest"]["properties"][
+            "dependencies"]["items"]
+        item = {"name": "fraud-detection", "type": "api", "critical": False}
+        assert not list(Draft202012Validator(dep_schema).iter_errors(item))
+        del item[missing]
+        assert list(Draft202012Validator(dep_schema).iter_errors(item))
+
     @pytest.mark.parametrize("slo", [
         pytest.param({}, id="empty"),
         pytest.param({"availability": "0.995"}, id="availability-not-a-number"),
         pytest.param({"latency_p99": 100}, id="latency-not-a-string"),
         pytest.param({"availability": 99.95}, id="availability-a-percentage"),
+        pytest.param({"availability": -0.5}, id="availability-negative"),
+        pytest.param({"availability": True}, id="availability-a-boolean"),
+        pytest.param({"throughput": "100rps"}, id="throughput-not-served"),
         pytest.param({"availability": 0.995, "expected_availability": 0.995}, id="unknown-key"),
     ])
     def test_the_schema_refuses_a_malformed_slo(self, slo):
@@ -934,10 +946,11 @@ class TestDependencyGuarantees:
         assert "slo" not in got
 
 
-# The legacy format's Dependencies resource, shaped as nthlayer-common's
-# tests/fixtures/legacy_loader/services/auth-api.yaml (v6.3.0); an upstream
-# entry's slo is read by common's _legacy_dependency_slo, unchecked, and its
-# availability is a percentage (common test_legacy_loader_shape_contract).
+# The legacy format's Dependencies resource with an upstream entry's slo,
+# shaped as nthlayer-common v6.3.0's tests/test_legacy_loader_shape_contract.py
+# (lines 154-171: upstream payment-api, criticality high, slo availability
+# 99.9 / latency_p99 200ms). common's _legacy_dependency_slo reads that slo
+# unchecked, and its availability is a percentage.
 def _write_legacy_with_upstream(specs_dir, slo):
     doc = {
         "service": {"name": "legacy-pay", "team": "payments", "tier": "critical",
@@ -971,6 +984,7 @@ class TestLegacyDependencyGuarantees:
         pytest.param(float("nan"), id="nan"),
         pytest.param(float("inf"), id="inf"),
         pytest.param(-0.5, id="negative"),
+        pytest.param(True, id="boolean"),
     ])
     async def test_a_non_ratio_availability_does_not_break_the_listing(
         self, client, catalogue, specs_dir, availability

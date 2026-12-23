@@ -1212,7 +1212,6 @@ SCHEMAS: dict[str, dict] = {
                                     "type": "number", "minimum": 0, "maximum": 1,
                                 },
                                 "latency_p99": {"type": "string"},
-                                "throughput": {"type": "string"},
                             },
                             "additionalProperties": False,
                         },

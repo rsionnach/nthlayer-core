@@ -132,6 +132,7 @@ class ManifestCatalogue:
 # expected_availability / expected_latency_p99 map to slo.availability /
 # slo.latency_p99), each with the JSON type the OpenAPI item declares.
 # workers' correlate compares trace edges against them [opensrm-sxur].
+# DependencySLO.throughput is not served: no parser in common sets it.
 # common's v2 parser checks availability as a Ratio but not latency_p99,
 # and the legacy loader checks neither (its availability is a percentage,
 # 99.95), so a value of the wrong type, or an availability that is not a
@@ -142,7 +143,6 @@ class ManifestCatalogue:
 _DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
     "availability": (int, float),
     "latency_p99": (str,),
-    "throughput": (str,),
 }
 
 
