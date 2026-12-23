@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.5.0](https://github.com/rsionnach/nthlayer-core/compare/v5.4.0...v5.5.0) (2026-12-23)
+
+
+### Features
+
+* scheduled retention, /ready, non-canonical count (opensrm-23ut) ([43300b8](https://github.com/rsionnach/nthlayer-core/commit/43300b845510422069451f5a9de330848e8a719f))
+
+
+### Documentation
+
+* fold in advisory clarity and excellence notes · opensrm-23ut ([5d57c01](https://github.com/rsionnach/nthlayer-core/commit/5d57c019bc529eff9d812d52be1a4196aa6509f1))
+
 ## [5.4.0](https://github.com/rsionnach/nthlayer-core/compare/v5.3.0...v5.4.0) (2026-12-23)
 
 
