@@ -897,6 +897,18 @@ class TestDependencyGuarantees:
         assert 0 < slo.get("availability") <= 1
         assert slo.get("latency_p99").endswith("ms")
 
+    @pytest.mark.parametrize("availability", [0, 1])
+    async def test_an_int_ratio_is_served(self, client, catalogue, specs_dir, availability):
+        # The v2 schema's Ratio is a number from 0 to 1 inclusive
+        # (spec/v2/schema.json definitions.Ratio), so expected_availability: 1
+        # and 0 are valid, and YAML loads them as ints, which common's v2
+        # parser keeps. An int is compared exactly, not as a float
+        # [opensrm-sgyg], and both ends of the range are served.
+        dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"],
+               "expected_availability": availability}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert got["slo"] == {"availability": availability}
+
     @pytest.mark.parametrize("missing", ["name", "type", "critical"])
     def test_the_schema_requires_name_type_and_critical(self, missing):
         dep_schema = OPENAPI["components"]["schemas"]["Manifest"]["properties"][
