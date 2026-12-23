@@ -2,7 +2,7 @@
 
 > Core-only deployment guide for evaluators. Workers and bench have their own surfaces.
 
-`nthlayer-core` is open source under the Apache License 2.0 (see `LICENSE`).
+`nthlayer-core` is open source under the Apache License 2.0 (see [LICENSE](../LICENSE)).
 
 ## Tutorial: zero to first verdict
 
@@ -36,7 +36,7 @@ uv tool install nthlayer-core==X.Y.Z
 
 Releases and their changelogs are on PyPI
 (<https://pypi.org/project/nthlayer-core/#history>) and in the repository's
-`CHANGELOG.md`. A major version can change the HTTP contract, so pin
+[CHANGELOG.md](../CHANGELOG.md). A major version can change the HTTP contract, so pin
 `nthlayer-workers` and `nthlayer-bench` to versions released against the
 same core major, as the NthLayer meta-package's dependency ranges do.
 

@@ -5,6 +5,9 @@ Four primary invariants:
   2. The spec is a valid OpenAPI 3.1 document.
   3. The checked-in docs/api/openapi.json matches the OPENAPI dict.
   4. GET /openapi.json serves the dict.
+  5. LIMIT_CAP and every GET ``limit`` parameter's ``maximum`` agree, and
+     the spec documents ``limit`` on exactly the routes that parse it
+     (opensrm-tu04.1.2.2.1).
 
 Three safety-invariant guards (added by R5 P3 review): the duplicate-key
 guards in _build_paths/_build_schemas and the assert_parity error
@@ -159,6 +162,9 @@ def test_openapi_lists_changes_paths() -> None:
 # -- LIMIT_CAP lockstep [opensrm-tu04.1.2.2.1] --
 
 _EXAMPLE_FOR_FORMAT = {"date-time": "2026-12-10T00:00:00Z"}
+# Any non-blank string satisfies a required plain-string query parameter
+# (today only /changes' service); the probe needs the handler to get past it.
+_PLACEHOLDER_VALUE = "checkout"
 
 
 def _query_for(operation: dict, limit: str) -> dict[str, str]:
@@ -172,7 +178,7 @@ def _query_for(operation: dict, limit: str) -> dict[str, str]:
         if "enum" in schema:
             query[p["name"]] = schema["enum"][0]
         else:
-            query[p["name"]] = _EXAMPLE_FOR_FORMAT.get(schema.get("format"), "checkout")
+            query[p["name"]] = _EXAMPLE_FOR_FORMAT.get(schema.get("format"), _PLACEHOLDER_VALUE)
     return query
 
 
@@ -233,5 +239,7 @@ async def test_the_spec_documents_limit_on_exactly_the_routes_that_parse_it(tmp_
     finally:
         store.close()
         set_store(None)
+    # The six paginated GET routes today: a floor so a probe that stops
+    # reaching the parse (both sets empty) cannot pass as agreement.
     assert len(parses_limit) >= 6
     assert parses_limit == documented
