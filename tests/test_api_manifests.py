@@ -897,6 +897,18 @@ class TestDependencyGuarantees:
         assert 0 < slo.get("availability") <= 1
         assert slo.get("latency_p99").endswith("ms")
 
+    @pytest.mark.parametrize("availability", [0, 1])
+    async def test_an_int_ratio_is_served(self, client, catalogue, specs_dir, availability):
+        # The v2 schema's Ratio is a number from 0 to 1 inclusive
+        # (spec/v2/schema.json definitions.Ratio), so expected_availability: 1
+        # and 0 are valid, and YAML loads them as ints, which common's v2
+        # parser keeps. An int is compared exactly, not as a float
+        # [opensrm-sgyg], and both ends of the range are served.
+        dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"],
+               "expected_availability": availability}
+        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        assert got["slo"] == {"availability": availability}
+
     @pytest.mark.parametrize("missing", ["name", "type", "critical"])
     def test_the_schema_requires_name_type_and_critical(self, missing):
         dep_schema = OPENAPI["components"]["schemas"]["Manifest"]["properties"][
@@ -1005,6 +1017,29 @@ class TestLegacyDependencyGuarantees:
     ):
         dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
         assert "slo" not in dep
+
+    async def test_an_int_too_large_for_a_float_is_dropped(
+        self, client, catalogue, specs_dir
+    ):
+        # common's _legacy_dependency_slo reads availability unchecked, and
+        # YAML loads a 401-digit literal as an int, which no float can hold:
+        # dividing it by 100 raises OverflowError, and so does math.isfinite.
+        # Unguarded, it escaped the catalogue's load (whose pre-serialisation
+        # catches only the load errors it names) as well as the listing. It
+        # is dropped and logged like any other value out of range, and the
+        # listing and the dependency's other guarantee are still served
+        # [opensrm-sgyg]. (common's v2 parser refuses such an
+        # expected_availability at load, in v6.3.0 and later, so only the
+        # legacy format reaches core with one.) Logged once per
+        # serialisation, at load and per listing, hence a set.
+        with structlog.testing.capture_logs() as logs:
+            dep = await self._served(client, catalogue, specs_dir,
+                                     {"availability": 10**400, "latency_p99": "200ms"})
+        assert dep["slo"] == {"latency_p99": "200ms"}
+        dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
+        assert dropped
+        assert {(e["dependency"], e["key"], e["value_type"]) for e in dropped} == {
+            ("ledger", "availability", "int")}
 
     async def test_a_ratio_looking_value_is_still_a_percentage(
         self, client, catalogue, specs_dir
