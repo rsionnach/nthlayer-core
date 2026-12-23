@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.6.5](https://github.com/rsionnach/nthlayer-core/compare/v5.6.4...v5.6.5) (2026-12-23)
+
+
+### Bug Fixes
+
+* huge int dependency availability no longer overflows (opensrm-sgyg) ([4da8b06](https://github.com/rsionnach/nthlayer-core/commit/4da8b06e9150f1d0c60259455f7351b0ccea7df4))
+
+
+### Documentation
+
+* advisory fold-in for the availability overflow (opensrm-sgyg) ([31ed82f](https://github.com/rsionnach/nthlayer-core/commit/31ed82fa7cf5c9cb3b395b41624d660be7712c19))
+
 ## [5.6.4](https://github.com/rsionnach/nthlayer-core/compare/v5.6.3...v5.6.4) (2026-12-23)
 
 
