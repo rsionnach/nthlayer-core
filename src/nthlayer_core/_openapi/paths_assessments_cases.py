@@ -99,7 +99,11 @@ PATHS: dict[str, dict] = {
                     },
                 },
                 "422": {
-                    "description": "Inner record failed validation.",
+                    "description": (
+                        "``assessment_invalid``: the inner record lacks a "
+                        "required field (id, service, kind, created_at), or "
+                        "has one that is null or not a string [opensrm-22dt]."
+                    ),
                     "content": {
                         "application/json": {
                             "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
@@ -265,7 +269,13 @@ PATHS: dict[str, dict] = {
                     },
                 },
                 "422": {
-                    "description": "Missing required fields.",
+                    "description": (
+                        "``missing_fields``: a required field is absent, null "
+                        "or not a string [opensrm-22dt]. ``case_invalid``: "
+                        "``priority``, ``service`` or ``briefing`` was sent "
+                        "and is not a string (``detail.fields`` names them) "
+                        "[opensrm-eq8w]."
+                    ),
                     "content": {
                         "application/json": {
                             "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},

@@ -154,7 +154,8 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "``invalid_json`` (malformed body / non-object) or "
                         "``verdict_invalid`` (inner record missing required "
-                        "fields: id, type, created_at; or a malformed "
+                        "fields: id, type, created_at, each absent, null or "
+                        "not a string [opensrm-22dt]; or a malformed "
                         "``relations``, reported as ``fields: [relations]`` "
                         "with a ``message``; or an outcome or reversal child, "
                         "reported as ``fields: [relations]`` or ``[type]``, "
