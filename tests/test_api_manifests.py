@@ -2,7 +2,6 @@
 
 import copy
 import time
-
 import warnings
 
 import pytest
@@ -1017,12 +1016,15 @@ class TestLegacyDependencyGuarantees:
     async def test_a_dropped_value_is_logged_with_its_manifest(
         self, client, catalogue, specs_dir
     ):
+        # 150 percent is out of range once converted; the warning reports the
+        # converted value's type (150 / 100 is a float) and the source format.
         with structlog.testing.capture_logs() as logs:
             await self._served(client, catalogue, specs_dir, {"availability": 150})
         dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
         assert dropped
-        assert {(e["service"], e["dependency"], e["key"], e["value_type"])
-                for e in dropped} == {("legacy-pay", "ledger", "availability", "float")}
+        assert {(e["service"], e["dependency"], e["key"], e["value_type"],
+                 e["source_format"]) for e in dropped} == {
+            ("legacy-pay", "ledger", "availability", "float", "legacy")}
 
 
 # v2 dependencies name their kind by the entity ref (opensrm spec/v2/AUTHORING.md
@@ -1050,7 +1052,7 @@ class TestDependencyKind:
     async def test_a_legacy_database_keeps_its_type(self, client, catalogue, specs_dir):
         # A legacy databases entry, shaped as nthlayer-common v6.3.0's
         # tests/test_legacy_loader_shape_contract.py (lines 158-165, orders-db),
-        # loads as type database (that file's line 554); no service_ref, so
+        # loads as type database (that file's line 594); no service_ref, so
         # the ref-kind rule never applies.
         doc = {
             "service": {"name": "legacy-orders", "team": "payments", "tier": "critical",

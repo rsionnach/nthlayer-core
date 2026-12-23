@@ -162,8 +162,9 @@ def _is_servable(key: str, value: object) -> bool:
 
 
 # The v2 entity ref kind that names a resource (a database, cache or queue),
-# never an API (opensrm AUTHORING 7.5).
+# never an API (opensrm AUTHORING 7.5), and the type served for one.
 _RESOURCE_REF_KIND = "resource"
+_RESOURCE_TYPE = "resource"
 
 
 def _dependency_type(d: Dependency) -> str:
@@ -172,16 +173,18 @@ def _dependency_type(d: Dependency) -> str:
 
     v2 has no dependency ``type`` key; the ref kind carries it, and common
     loads a dependency without the key as ``api`` [opensrm-lvgx, decision
-    v2-dependency-type.md]. A declared ``type`` is still honoured. Only the
-    v2 parser sets ``service_ref``, so other formats keep their type."""
+    v2-dependency-type.md]. A declared ``type`` other than ``api`` is still
+    honoured; a declared ``api`` cannot be told from the default, so on a
+    ``resource:`` ref it is served as ``resource`` too. Only the v2 parser
+    sets ``service_ref``, so other formats keep their type."""
     if d.type == "api" and d.service_ref:
         kind, _, _ = d.service_ref.partition(":")
         if kind == _RESOURCE_REF_KIND:
-            return _RESOURCE_REF_KIND
+            return _RESOURCE_TYPE
     return d.type
 
 
-def _guarantee(key: str, value: object, source_format: SourceFormat) -> object:
+def _as_ratio_if_legacy(key: str, value: object, source_format: SourceFormat) -> object:
     """*value* as served: a legacy-format availability is a percentage,
     divided by 100 to the ratio v2 declares [opensrm-2rdw]. Any other value,
     and a value that is not a number, is returned as it is, for
@@ -208,11 +211,12 @@ def _dependency_to_dict(
         value = getattr(d.slo, key)
         if value is None:
             continue
-        value = _guarantee(key, value, source_format)
+        value = _as_ratio_if_legacy(key, value, source_format)
         if not _is_servable(key, value):
             logger.warning("dependency_guarantee_dropped", service=service,
                            dependency=d.name, key=key,
-                           value_type=type(value).__name__)
+                           value_type=type(value).__name__,
+                           source_format=source_format.value)
             continue
         slo[key] = value
     if slo:
