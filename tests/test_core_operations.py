@@ -4,8 +4,11 @@
 Verdict fixtures come from the producers the ruling names
 (nthlayer/docs/superpowers/decisions/verdict-wire-shape.md, "Four shapes
 reach POST /verdicts"): common's own ``create`` + ``to_dict`` (canonical),
-measure's hand-built flat dict wrapped by common's ``wrap_verdict``, and a
-raw body with a ``producer`` but no ``subject``.
+measure's hand-built flat dict wrapped by common's ``wrap_verdict``, and
+bench's shape, a raw ``to_dict`` body with no envelope, drifted (``subject``
+dropped). No producer the ruling lists sends a raw non-canonical body today:
+the ``producer.system`` fallback is defensive, for the day bench's body
+drifts, and the bead asks for it.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import structlog
+import yaml
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
 from nthlayer_common.cloudevents import wrap_verdict
@@ -26,6 +30,7 @@ from starlette.testclient import TestClient
 
 import nthlayer_core.store as store_module
 from nthlayer_core import __version__
+from nthlayer_core.catalogue import ManifestCatalogue
 from nthlayer_core.auth import AuthConfig, AuthMode, parse_tokens, set_auth
 from nthlayer_core.openapi_spec import OPENAPI
 from nthlayer_core.server import (
@@ -34,6 +39,7 @@ from nthlayer_core.server import (
     RETENTION_INTERVAL_ENV,
     app,
     retention_interval,
+    set_catalogue,
     run_retention_once,
     set_store,
 )
@@ -85,6 +91,7 @@ def _measure_flat(vid="vrd-measure-1") -> dict:
 
 
 def _no_subject(vid="vrd-raw-1", producer=None) -> dict:
+    """bench's raw to_dict body (no envelope) with ``subject`` dropped."""
     body = _canonical()
     body["id"] = vid
     del body["subject"]
@@ -219,6 +226,35 @@ class TestReady:
         assert set(body["checks"]["catalogue"]) == {"manifests", "directory"}
         assert not list(_schema("Ready").iter_errors(body))
 
+    async def test_ready_counts_the_loaded_manifests(self, client, tmp_path):
+        specs = tmp_path / "manifests"
+        specs.mkdir()
+        for name in ("payment-api", "checkout-svc"):
+            (specs / f"{name}.yaml").write_text(yaml.dump({
+                "apiVersion": "opensrm.nthlayer.io/v2",
+                "kind": "ServiceManifest",
+                "metadata": {"name": name, "labels": {"tier": "critical"}},
+                "spec": {"owner": {"group": "group:default/payments"},
+                         "service": {"name": name, "type": "api"}, "slo": []},
+            }))
+        catalogue = ManifestCatalogue(specs)
+        catalogue.load()
+        set_catalogue(catalogue)
+        try:
+            body = (await client.get("/ready")).json()
+        finally:
+            set_catalogue(None)
+        assert body["checks"]["catalogue"] == {"manifests": 2, "directory": str(specs)}
+
+    async def test_ready_with_no_manifests_directory(self, client):
+        set_catalogue(ManifestCatalogue(None))
+        try:
+            resp = await client.get("/ready")
+        finally:
+            set_catalogue(None)
+        assert resp.status_code == 200
+        assert resp.json()["checks"]["catalogue"] == {"manifests": 0, "directory": None}
+
     async def test_a_store_that_does_not_answer_is_503_and_opaque(
         self, client, store, monkeypatch
     ):
@@ -339,6 +375,36 @@ class TestNoncanonicalCount:
         (row,) = (await _counts(client))["producers"]
         assert row["producer"] == "p" * 256
         assert len(row["last_reason"]) <= 256
+
+    async def test_a_long_reason_is_cut(self, client):
+        # from_dict's own refusal, made long: "Unsupported schema version <v>".
+        body = {**_canonical(), "version": "v" * 1000}
+        assert (await client.post("/verdicts", json=body)).status_code == 201
+        (row,) = (await _counts(client))["producers"]
+        assert row["last_reason"].startswith("ValueError: Unsupported schema version")
+        assert len(row["last_reason"]) == 256
+
+    def test_a_later_post_moves_the_last_fields(self, store, monkeypatch):
+        from nthlayer_core.store import Noncanonical
+
+        first, later = utc_key("2026-12-23T10:00:00+00:00"), utc_key("2026-12-23T11:00:00+00:00")
+        monkeypatch.setattr(store_module, "_now_key", lambda: first)
+        store.put_verdict_once(_no_subject("vrd-1"), noncanonical=Noncanonical("p", "reason one"))
+        monkeypatch.setattr(store_module, "_now_key", lambda: later)
+        store.put_verdict_once(_no_subject("vrd-2"), noncanonical=Noncanonical("p", "reason two"))
+        (row,) = store.noncanonical_counts()
+        assert (row["count"], row["first_seen"], row["last_seen"]) == (2, first, later)
+        assert (row["last_reason"], row["last_verdict_id"]) == ("reason two", "vrd-2")
+
+    def test_counts_are_newest_first(self, store, monkeypatch):
+        from nthlayer_core.store import Noncanonical
+
+        for vid, producer, hour in (("vrd-1", "p-old", 9), ("vrd-2", "p-new", 11),
+                                     ("vrd-3", "p-mid", 10)):
+            at = utc_key(f"2026-12-23T{hour:02d}:00:00+00:00")
+            monkeypatch.setattr(store_module, "_now_key", lambda at=at: at)
+            store.put_verdict_once(_no_subject(vid), noncanonical=Noncanonical(producer, "r"))
+        assert [r["producer"] for r in store.noncanonical_counts()] == ["p-new", "p-mid", "p-old"]
 
     def test_the_count_outlives_a_restart(self, store, tmp_path):
         from nthlayer_core.store import Noncanonical
