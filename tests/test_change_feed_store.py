@@ -234,6 +234,32 @@ class TestBackfill:
         finally:
             reopened.close()
 
+    def test_a_pre_1_9_store_is_backfilled_by_instant_not_spelling(self, tmp_path):
+        """A store from before 1.9.0 holds the producer's spelling: 10:00 UTC
+        written at -05:00 reads as 05:00. The 1.9.0 re-key runs first, so
+        the feed orders by the instant and carries the keyed time."""
+        path = tmp_path / "older.db"
+        old = Store(path)
+        old.put_assessment(_snapshot("a-10z", at=T0))
+        old.put_assessment(_snapshot("a-09z", at=T0 - timedelta(hours=1)))
+        old.close()
+        west = T0.astimezone(timezone(timedelta(hours=-5))).isoformat()
+        conn = sqlite3.connect(path)
+        conn.execute("DROP TABLE events")
+        conn.execute("DELETE FROM sqlite_sequence WHERE name = 'events'")
+        conn.execute("UPDATE assessments SET created_at = ? WHERE id = 'a-10z'", (west,))
+        conn.execute("UPDATE schema_meta SET value = '1.8.0' WHERE key = 'schema_version'")
+        conn.commit()
+        conn.close()
+
+        reopened = Store(path)
+        try:
+            rows = reopened.events_after(0)
+            assert [r["id"] for r in rows] == ["a-09z", "a-10z"]
+            assert rows[1]["at"] == utc_key(T0.isoformat())
+        finally:
+            reopened.close()
+
     def test_a_reopen_does_not_backfill_twice(self, tmp_path):
         path = tmp_path / "core.db"
         first = Store(path)

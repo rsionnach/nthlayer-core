@@ -561,9 +561,15 @@ class Store(VerdictStore):
                 columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
                 if column not in columns:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            # 1.8.0 -> 1.9.0 (opensrm-urxy): the time columns hold _time_key's
+            # UTC text. Once, from a store written before 1.9.0; a re-key is
+            # idempotent anyway. Content is not touched.
+            if _predates_time_keys(self._stored_schema_version(conn)):
+                self._rekey_time_columns(conn)
             # 1.9.0 -> 1.10.0 (opensrm-8fn6): the change feed. Created and
             # backfilled in one transaction, so a cursor from 0 reads the
-            # history in order before any new write.
+            # history in order before any new write. After the 1.9.0 re-key
+            # above: the backfill orders by, and copies, the keyed created_at.
             exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
             ).fetchone()
@@ -588,11 +594,6 @@ class Store(VerdictStore):
                     if keyed != row["t"]:
                         conn.execute(
                             "UPDATE cases SET lease_expires_at = ? WHERE id = ?", (keyed, row["id"]))
-            # 1.8.0 -> 1.9.0 (opensrm-urxy): the time columns hold _time_key's
-            # UTC text. Once, from a store written before 1.9.0; a re-key is
-            # idempotent anyway. Content is not touched.
-            if _predates_time_keys(self._stored_schema_version(conn)):
-                self._rekey_time_columns(conn)
 
     @staticmethod
     def _stored_schema_version(conn: sqlite3.Connection) -> str | None:
