@@ -1163,7 +1163,9 @@ async def get_events(request: Request) -> JSONResponse:
     (capped at EVENTS_WAIT_CAP) and answers as soon as a commit adds one.
     ``next`` is the cursor for the following call: the last row's seq, or
     ``after`` when there are none (workers-event-triggered-reconcilers.md
-    item 1).
+    item 1). ``last_seq`` is the newest seq assigned, of any kind: a cursor
+    past it (a store restored from a backup) is answered at once, without
+    waiting, so the caller can tell it from being caught up [opensrm-s11x].
     """
     params = request.query_params
     after, err = _parse_int_param(params, "after", 0)
@@ -1190,7 +1192,7 @@ async def get_events(request: Request) -> JSONResponse:
 
     try:
         rows = read()
-        if not rows and wait > 0:
+        if not rows and wait > 0 and after <= store.last_seq():
             _feed_waiters.attach(store)
             deadline = time.monotonic() + wait
             with _feed_waiters.waiter() as woken:
@@ -1207,9 +1209,12 @@ async def get_events(request: Request) -> JSONResponse:
                             woken.wait(), timeout=min(remaining, EVENTS_POLL_SECONDS))
                     except asyncio.TimeoutError:
                         pass
+        # Read after the rows: seq only grows, so it is never below next.
+        last_seq = store.last_seq()
     except Exception as e:
         return _store_error_response("get_events", e)
-    return JSONResponse({"events": rows, "next": rows[-1]["seq"] if rows else after})
+    return JSONResponse({
+        "events": rows, "next": rows[-1]["seq"] if rows else after, "last_seq": last_seq})
 
 
 # -- Cases --
@@ -1394,6 +1399,19 @@ async def delete_case_lease(request: Request) -> JSONResponse:
 LEASE_TTL_CAP = 3600
 # Longest holder id accepted; a process identity, not free text.
 LEASE_HOLDER_MAX = 256
+# A lease name's cap, as a holder's [opensrm-s11x]. A name with "/" never
+# reaches these routes: Starlette decodes %2F before routing [opensrm-lvbw].
+LEASE_NAME_MAX = 256
+
+
+def _lease_name_error(name: str) -> JSONResponse | None:
+    if len(name) > LEASE_NAME_MAX:
+        return JSONResponse(
+            {"error": "invalid_parameter", "detail": {
+                "param": "name", "message": f"at most {LEASE_NAME_MAX} characters"}},
+            status_code=422,
+        )
+    return None
 
 
 def _lease_view(row: dict, status: str | None = None) -> dict:
@@ -1432,6 +1450,9 @@ async def post_lease(request: Request) -> JSONResponse:
     Any number of workers processes may ask; one holds each lease
     (workers-event-triggered-reconcilers.md item 3)."""
     name = request.path_params["name"]
+    err = _lease_name_error(name)
+    if err:
+        return err
     body, err = await _parse_json_body(request)
     if err:
         return err
@@ -1466,6 +1487,9 @@ async def delete_lease(request: Request) -> JSONResponse:
     parameter). 200 released, 409 ``lease_held`` when another holds it, 404
     when no one does."""
     name = request.path_params["name"]
+    err = _lease_name_error(name)
+    if err:
+        return err
     holder = request.query_params.get("holder")
     err = _lease_holder_error(holder)
     if err:
@@ -1484,6 +1508,9 @@ async def delete_lease(request: Request) -> JSONResponse:
 async def get_lease(request: Request) -> JSONResponse:
     """The named lease while someone holds it; 404 once it expired."""
     name = request.path_params["name"]
+    err = _lease_name_error(name)
+    if err:
+        return err
     try:
         row = _get_store().get_named_lease(name)
     except Exception as e:

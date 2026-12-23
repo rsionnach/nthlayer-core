@@ -103,7 +103,10 @@ CREATE INDEX IF NOT EXISTS idx_events_kind_seq ON events(kind, seq);
 """
 
 # Every kind _record_event is called with; GET /events refuses any other.
-EVENT_KINDS = ("verdict", "assessment", "case")
+EVENT_KIND_VERDICT = "verdict"
+EVENT_KIND_ASSESSMENT = "assessment"
+EVENT_KIND_CASE = "case"
+EVENT_KINDS = (EVENT_KIND_VERDICT, EVENT_KIND_ASSESSMENT, EVENT_KIND_CASE)
 EVENT_CREATED = "created"
 EVENT_UPDATED = "updated"
 
@@ -585,6 +588,11 @@ class Store(VerdictStore):
         # inside the write transaction, so two processes opening one
         # database do not both add it.
         with self.write_transaction() as conn:
+            # The version the store was last opened at: _init_schema writes
+            # this release's only after _migrate returns. A store an older
+            # release last opened records that release's version, even one
+            # rolled back from a newer schema.
+            stored = self._stored_schema_version(conn)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(component_state)")}
             if "state" not in columns:
                 conn.execute("ALTER TABLE component_state ADD COLUMN state TEXT")
@@ -613,12 +621,15 @@ class Store(VerdictStore):
             # 1.8.0 -> 1.9.0 (opensrm-urxy): the time columns hold _time_key's
             # UTC text. Once, from a store written before 1.9.0; a re-key is
             # idempotent anyway. Content is not touched.
-            if _predates_time_keys(self._stored_schema_version(conn)):
+            if _predates_time_keys(stored):
                 self._rekey_time_columns(conn)
             # 1.9.0 -> 1.10.0 (opensrm-8fn6): the change feed. Created and
             # backfilled in one transaction, so a cursor from 0 reads the
             # history in order before any new write. After the 1.9.0 re-key
             # above: the backfill orders by, and copies, the keyed created_at.
+            # A store that has the feed but an older version was rolled back
+            # and written to without it: its records with no feed row are
+            # appended now [opensrm-s11x].
             exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
             ).fetchone()
@@ -626,6 +637,7 @@ class Store(VerdictStore):
                 for statement in _EVENTS_DDL.split(";"):
                     if statement.strip():
                         conn.execute(statement)
+            if exists is None or _predates(stored, (1, 10, 0)):
                 self._backfill_events(conn)
             # 1.9.0 -> 1.10.0 (opensrm-s85o): named leases, new; and a case
             # lease's expiry as _time_key's UTC text, compared as such, where
@@ -638,15 +650,8 @@ class Store(VerdictStore):
             for statement in _NONCANONICAL_DDL.split(";"):
                 if statement.strip():
                     conn.execute(statement)
-            if _predates(self._stored_schema_version(conn), (1, 10, 0)):
-                rows = conn.execute(
-                    "SELECT id, lease_expires_at AS t FROM cases WHERE lease_expires_at IS NOT NULL"
-                ).fetchall()
-                for row in rows:
-                    keyed = _time_key(row["t"])
-                    if keyed != row["t"]:
-                        conn.execute(
-                            "UPDATE cases SET lease_expires_at = ? WHERE id = ?", (keyed, row["id"]))
+            if _predates(stored, (1, 10, 0)):
+                self._rekey_case_lease_expiry(conn)
 
     @staticmethod
     def _stored_schema_version(conn: sqlite3.Connection) -> str | None:
@@ -671,10 +676,25 @@ class Store(VerdictStore):
                     )
 
     @staticmethod
+    def _rekey_case_lease_expiry(conn: sqlite3.Connection) -> None:
+        """A case lease's expiry as _time_key's UTC text (1.10.0,
+        opensrm-s85o), where a store from before it kept it as sent."""
+        rows = conn.execute(
+            "SELECT id, lease_expires_at AS t FROM cases WHERE lease_expires_at IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            keyed = _time_key(row["t"])
+            if keyed != row["t"]:
+                conn.execute(
+                    "UPDATE cases SET lease_expires_at = ? WHERE id = ?", (keyed, row["id"]))
+
+    @staticmethod
     def _backfill_events(conn: sqlite3.Connection) -> None:
-        """One ``created`` row per verdict, assessment and case stored before
-        1.10.0, in created_at order (ties: verdicts, assessments, cases, then
-        rowid). Lifecycle changes made before 1.10.0 are not replayed: a
+        """One ``created`` row per verdict, assessment and case that has no
+        feed row yet, in created_at order (ties: verdicts, assessments,
+        cases, then rowid): every record of a store from before 1.10.0, and
+        those a rolled-back older release wrote [opensrm-s11x], appended
+        after the rows the feed holds. Lifecycle changes are not replayed: a
         consumer reads a case's current state when it fetches it."""
         rows = conn.execute(
             "SELECT kind, record_id, at FROM ("
@@ -684,6 +704,11 @@ class Store(VerdictStore):
             " UNION ALL SELECT 'case', id, created_at, 2, rowid FROM cases"
             ") ORDER BY at, k, r"
         ).fetchall()
+        # One scan of the feed, not a lookup per record: events has no
+        # (kind, record_id) index, and a rolled-back store may hold both.
+        fed = {(e["kind"], e["record_id"])
+               for e in conn.execute("SELECT kind, record_id FROM events")}
+        rows = [row for row in rows if (row["kind"], row["record_id"]) not in fed]
         conn.executemany(
             "INSERT INTO events (kind, record_id, op, at) VALUES (?, ?, ?, ?)",
             [(row["kind"], row["record_id"], EVENT_CREATED, row["at"]) for row in rows],
@@ -937,7 +962,7 @@ class Store(VerdictStore):
         self._populate_lineage(conn, vid, parent_ids)
         for relation in relations:
             _insert_relation(conn, vid, relation)
-        _record_event(conn, "verdict", vid, EVENT_CREATED)
+        _record_event(conn, EVENT_KIND_VERDICT, vid, EVENT_CREATED)
 
     def _populate_lineage(
         self, conn: sqlite3.Connection, descendant_id: str, parent_ids: list[str]
@@ -1319,7 +1344,7 @@ class Store(VerdictStore):
                 json.dumps(assessment),
             ),
         )
-        _record_event(conn, "assessment", assessment["id"], EVENT_CREATED)
+        _record_event(conn, EVENT_KIND_ASSESSMENT, assessment["id"], EVENT_CREATED)
 
     # -- Idempotent puts (opensrm-rmf9) --
 
@@ -1554,7 +1579,7 @@ class Store(VerdictStore):
                 recorded_by,
             ),
         )
-        _record_event(conn, "case", case["id"], EVENT_CREATED)
+        _record_event(conn, EVENT_KIND_CASE, case["id"], EVENT_CREATED)
 
     def acquire_lease(
         self, case_id: str, holder: str, expires_at: str, *, recorded_by: str | None = None,
@@ -1577,7 +1602,7 @@ class Store(VerdictStore):
             )
             if result.rowcount == 0:
                 return False
-            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            _record_event(conn, EVENT_KIND_CASE, case_id, EVENT_UPDATED)
             return True
 
     def release_lease(self, case_id: str) -> bool:
@@ -1590,7 +1615,7 @@ class Store(VerdictStore):
             )
             if result.rowcount == 0:
                 return False
-            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            _record_event(conn, EVENT_KIND_CASE, case_id, EVENT_UPDATED)
             return True
 
     def resolve_case(
@@ -1606,7 +1631,7 @@ class Store(VerdictStore):
             )
             if result.rowcount == 0:
                 return False
-            _record_event(conn, "case", case_id, EVENT_UPDATED)
+            _record_event(conn, EVENT_KIND_CASE, case_id, EVENT_UPDATED)
             return True
 
     # -- Named leases (opensrm-s85o) --
@@ -1627,9 +1652,10 @@ class Store(VerdictStore):
         expires_key = utc_key((now + timedelta(seconds=ttl_seconds)).isoformat())
         with self.write_transaction() as conn:
             row = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
-            if row is not None and row["expires_at"] > now_key and row["holder"] != holder:
+            live = row is not None and row["expires_at"] > now_key
+            if live and row["holder"] != holder:
                 return LEASE_HELD, dict(row)
-            if row is not None and row["expires_at"] > now_key:
+            if live:
                 conn.execute(
                     "UPDATE leases SET renewed_at = ?, expires_at = ?, recorded_by = ? WHERE name = ?",
                     (now_key, expires_key, recorded_by, name),

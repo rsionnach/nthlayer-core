@@ -290,6 +290,46 @@ class TestBackfill:
         finally:
             reopened.close()
 
+    def test_rows_written_after_a_rollback_enter_the_feed(self, tmp_path):
+        """A store with the feed, rolled back to released core 5.0.0 and
+        written to there (tests/fixtures/make_rolled_back_db.py): 5.0.0
+        recorded schema 1.7.0 and wrote case-during with no feed row. The
+        re-upgrade appends a created row for it, after the rows the feed
+        already had, and only once [opensrm-s11x]."""
+        path = tmp_path / "rolled-back.db"
+        shutil.copy(Path(__file__).parent / "fixtures" / "rolled-back-5.0.0.sqlite3", path)
+        reopened = Store(path)
+        try:
+            assert _feed(reopened) == [
+                ("case", "case-before", EVENT_CREATED),
+                ("case", "case-during", EVENT_CREATED),
+            ]
+            assert [e["seq"] for e in reopened.events_after(0)] == [1, 2]
+        finally:
+            reopened.close()
+        again = Store(path)
+        try:
+            assert len(again.events_after(0)) == 2
+        finally:
+            again.close()
+
+    def test_a_current_store_is_not_scanned_for_gaps(self, tmp_path):
+        """A row with no feed row in a store already at this schema stays out:
+        only a store an older core last wrote is backfilled."""
+        path = tmp_path / "core.db"
+        first = Store(path)
+        first.put_verdict(_verdict("v1"))
+        first.close()
+        conn = sqlite3.connect(path)
+        conn.execute("DELETE FROM events")
+        conn.commit()
+        conn.close()
+        again = Store(path)
+        try:
+            assert _feed(again) == []
+        finally:
+            again.close()
+
     def test_a_reopened_store_does_not_notify_for_a_non_feed_write(self, tmp_path):
         path = tmp_path / "core.db"
         first = Store(path)

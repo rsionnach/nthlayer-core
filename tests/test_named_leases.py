@@ -283,3 +283,49 @@ def test_predates_is_strict_at_its_floor():
     assert _predates("1.10.0", (1, 10, 0)) is False
     assert _predates("1.9.9", (1, 10, 0)) is True
     assert _predates("1.10.1", (1, 10, 0)) is False
+
+
+# -- opensrm-s11x / opensrm-lvbw: the name's contract --
+
+
+class TestLeaseName:
+    """A lease name is at most 256 characters, as a holder is [opensrm-s11x],
+    and has no "/" [opensrm-lvbw]: Starlette decodes %2F before routing, so
+    /leases/a%2Fb reaches no route. common's client refuses such a name
+    without a request (api_client.py INVALID_LEASE_NAME)."""
+
+    @pytest.mark.parametrize("method", ["post", "get", "delete"])
+    async def test_a_name_over_the_cap_is_422_on_every_route(self, client, store, method):
+        name = "n" * 257
+        kwargs = {"post": {"json": {"holder": "w1", "ttl_seconds": 30}},
+                  "get": {}, "delete": {"params": {"holder": "w1"}}}[method]
+        resp = await getattr(client, method)(f"/leases/{name}", **kwargs)
+        assert resp.status_code == 422
+        assert resp.json() == {"error": "invalid_parameter", "detail": {
+            "param": "name", "message": "at most 256 characters"}}
+        assert store.get_named_lease(name) is None
+
+    async def test_a_name_at_the_cap_is_a_lease(self, client):
+        name = "n" * 256
+        resp = await client.post(f"/leases/{name}", json={"holder": "w1", "ttl_seconds": 30})
+        assert (resp.status_code, resp.json()["name"]) == (200, name)
+
+    async def test_a_name_with_a_slash_reaches_no_route(self, client):
+        # What the spec's pattern states: the router's own 404, not not_found.
+        resp = await client.post("/leases/a%2Fb", json={"holder": "w1", "ttl_seconds": 30})
+        assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith("text/plain")
+
+    def test_the_spec_states_both(self):
+        from jsonschema import Draft202012Validator
+
+        from nthlayer_core.openapi_spec import OPENAPI
+
+        for method in ("post", "get", "delete"):
+            (param,) = [p for p in OPENAPI["paths"]["/leases/{name}"][method]["parameters"]
+                        if p["name"] == "name"]
+            check = Draft202012Validator(param["schema"])
+            assert check.is_valid("respond") and check.is_valid("n" * 256)
+            assert not check.is_valid("a/b")
+            assert not check.is_valid("n" * 257)
+            assert not check.is_valid("")

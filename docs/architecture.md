@@ -171,7 +171,7 @@ item 1). A row is a reference; consumers read the record through its route.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`. 422 `invalid_parameter` `{param, message}`. |
+| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next, last_seq}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`; `last_seq` = the newest seq of any kind (0 when empty): an `after` above it is a cursor ahead of the feed (a restored store), answered at once without waiting [opensrm-s11x]. 422 `invalid_parameter` `{param, message}`. |
 
 ### Named leases [opensrm-s85o]
 
@@ -181,9 +181,9 @@ Expiry is core's clock plus the TTL, never a caller's timestamp.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/leases/{name}` | Body `{holder, ttl_seconds}` (1-3600). 200 `{name, holder, acquired_at, renewed_at, expires_at, status}`, `status` `granted` (no one held it, or it expired) or `renewed` (the same holder; `acquired_at` kept) \| 409 `lease_held` `{name, holder, expires_at}` \| 422 `missing_fields` / `invalid_parameter` / `invalid_json`. |
-| `DELETE` | `/leases/{name}?holder=` | 200 `{released, name}` \| 409 `lease_held` (another holder) \| 404 `not_found` (no one holds it) \| 422 `missing_fields` (no holder) or `invalid_parameter` (holder over 256 characters). |
-| `GET` | `/leases/{name}` | the lease without `status` \| 404 `not_found` once expired or released. |
+| `POST` | `/leases/{name}` | Body `{holder, ttl_seconds}` (1-3600). 200 `{name, holder, acquired_at, renewed_at, expires_at, status}`, `status` `granted` (no one held it, or it expired) or `renewed` (the same holder; `acquired_at` kept) \| 409 `lease_held` `{name, holder, expires_at}` \| 422 `missing_fields` / `invalid_parameter` / `invalid_json`. On every lease route `name` is at most 256 characters (422 `invalid_parameter`, `param` `name`) [opensrm-s11x] and has no `/`: `%2F` is decoded before routing, so such a request gets the router's plain 404 [opensrm-lvbw]. |
+| `DELETE` | `/leases/{name}?holder=` | 200 `{released, name}` \| 409 `lease_held` (another holder) \| 404 `not_found` (no one holds it) \| 422 `missing_fields` (no holder) or `invalid_parameter` (holder or name over 256 characters). |
+| `GET` | `/leases/{name}` | the lease without `status` \| 404 `not_found` once expired or released \| 422 `invalid_parameter` (name over 256 characters). |
 
 ### Cases
 
@@ -277,7 +277,7 @@ Workers and bench access via the HTTP API — never directly.
 | `lineage` | Pre-computed transitive closure of `parent_ids`, the verdict-to-verdict chain only. |
 | `relations` | One row per entry of a verdict's typed `relations` (`source_id`, `kind`, `target_id`, `target_kind`), indexed by target and kind; not joined to `verdicts`, so assessment targets are kept. Added in 1.6.0, which backfills it from stored verdicts (entries common's `Relation` refuses are skipped and logged as `core_relations_backfill_skipped`) [opensrm-gz58]. |
 | `changes` | Deploy and config changes (`id`, `service`, `environment`, `change_type`, `occurred_at`, `received_at`, `content`), indexed by `(service, occurred_at)`. `service` is the bare name (`normalize_service_ref`) and `occurred_at` fixed-width UTC text, so ref forms match and text order is instant order. Never pruned (spec: no retention in v1). Added in 1.7.0 by `_migrate` [opensrm-l6qh.2]. |
-| `events` | The change feed (`seq` INTEGER PRIMARY KEY AUTOINCREMENT, `kind`, `record_id`, `op`, `at`), indexed by `(kind, seq)`. One row per verdict, assessment and case insert (`created`) and case lease, release or resolve (`updated`), in the write's transaction; `at` is the commit time as UTC text. AUTOINCREMENT, so a seq is never reused. Added in 1.10.0, which backfills one `created` row per stored record in `created_at` order (ties: verdicts, assessments, cases, then rowid); lifecycle changes before it are not replayed. `run_retention` deletes a row whose record it pruned, in the same transaction, whether or not a cursor has passed it: core keeps no consumer cursors, and the record already reads 404. A cursor past a deleted row reads on, since seq is never reused [opensrm-8fn6, opensrm-inf4]. |
+| `events` | The change feed (`seq` INTEGER PRIMARY KEY AUTOINCREMENT, `kind`, `record_id`, `op`, `at`), indexed by `(kind, seq)`. One row per verdict, assessment and case insert (`created`) and case lease, release or resolve (`updated`), in the write's transaction; `at` is the commit time as UTC text. AUTOINCREMENT, so a seq is never reused. Added in 1.10.0, which backfills one `created` row per stored record in `created_at` order (ties: verdicts, assessments, cases, then rowid); lifecycle changes before it are not replayed. A store an older release last opened (rolled back, then re-upgraded) gets a `created` row for each record that has none, appended after the feed's rows [opensrm-s11x]. `run_retention` deletes a row whose record it pruned, in the same transaction, whether or not a cursor has passed it: core keeps no consumer cursors, and the record already reads 404. A cursor past a deleted row reads on, since seq is never reused [opensrm-8fn6, opensrm-inf4]. |
 | `noncanonical_verdicts` | Count of accepted `POST /verdicts` bodies that common's `from_dict` refuses, keyed `(producer, core_version)`, with `count`, `first_seen`, `last_seen` (UTC text), `last_reason`, `last_verdict_id`. Written in `put_verdict_once`'s transaction, a 200 repeat included and a 409 not; never pruned. Added in 1.11.0. Feeds the enforcement decision in verdict-wire-shape.md decision 1 [opensrm-5gpu]. |
 | `leases` | Named leases (`name` PK, `holder`, `acquired_at`, `renewed_at`, `expires_at`, `recorded_by`), times as UTC text from core's clock; an expired row is no one's and is replaced by the next grant. Added in 1.10.0 [opensrm-s85o]. |
 | `schema_meta` | Schema version tracking. |
@@ -567,7 +567,9 @@ Core-specific methods (not on the VerdictStore ABC):
   idempotent puts, outcome and override children, case lease, release and
   resolve) appends exactly one feed row; a refused, duplicate or rolled-back
   write appends none; `after`/`kinds`/`limit`; a seq is never reused; a
-  pre-1.10.0 store is backfilled in created_at order, once; listeners hear
+  pre-1.10.0 store is backfilled in created_at order, once, and a store
+  rolled back to 5.0.0 and written there gets its missing rows
+  (`fixtures/rolled-back-5.0.0.sqlite3`, opensrm-s11x); listeners hear
   each commit that moved the feed and nothing else.
 - `test_api_events.py` (opensrm-8fn6) — GET /events: the cursor and `next`,
   `kinds` repeated or comma-separated, paging by `next`, each malformed

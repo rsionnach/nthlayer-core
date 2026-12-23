@@ -2043,14 +2043,15 @@
         ],
         "responses": {
           "200": {
-            "description": "The rows (possibly none, when ``wait`` ran out), and ``next``: the last row's seq, or ``after`` when there are none. Fewer rows than ``limit`` means the feed is read to its end for now.",
+            "description": "The rows (possibly none, when ``wait`` ran out), and ``next``: the last row's seq, or ``after`` when there are none. Fewer rows than ``limit`` means the feed is read to its end for now. ``last_seq`` is the newest seq assigned, of any kind (0 for an empty feed): ``after`` above it means the cursor is ahead of the feed (a store restored from a backup), not caught up, and such a call is answered at once, without waiting (opensrm-s11x).",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "required": [
                     "events",
-                    "next"
+                    "next",
+                    "last_seq"
                   ],
                   "properties": {
                     "events": {
@@ -2060,6 +2061,10 @@
                       }
                     },
                     "next": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "last_seq": {
                       "type": "integer",
                       "minimum": 0
                     }
@@ -2110,10 +2115,12 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The lease's name, for example a worker module's (``respond``).",
+            "description": "The lease's name, for example a worker module's (``respond``): at most 256 characters (``invalid_parameter``, ``param`` ``name``; opensrm-s11x), with no ``/``. A ``/``, even sent as ``%2F``, is decoded before routing, so the request reaches no route and gets the router's plain 404, not ``not_found``; so do ``.`` and ``..``, which a client normalises away (opensrm-lvbw).",
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^/]+$"
             }
           }
         ],
@@ -2184,7 +2191,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json``, ``missing_fields`` (``holder`` absent or blank) or ``invalid_parameter`` (``holder`` over 256 characters), ``missing_fields`` (``ttl_seconds`` absent) or ``invalid_parameter`` (``ttl_seconds`` not an integer from 1 to 3600).",
+            "description": "``invalid_json``, ``missing_fields`` (``holder`` absent or blank) or ``invalid_parameter`` (``holder`` or the ``name`` over 256 characters), ``missing_fields`` (``ttl_seconds`` absent) or ``invalid_parameter`` (``ttl_seconds`` not an integer from 1 to 3600).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2223,10 +2230,12 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The lease's name, for example a worker module's (``respond``).",
+            "description": "The lease's name, for example a worker module's (``respond``): at most 256 characters (``invalid_parameter``, ``param`` ``name``; opensrm-s11x), with no ``/``. A ``/``, even sent as ``%2F``, is decoded before routing, so the request reaches no route and gets the router's plain 404, not ``not_found``; so do ``.`` and ``..``, which a client normalises away (opensrm-lvbw).",
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^/]+$"
             }
           },
           {
@@ -2286,7 +2295,7 @@
             }
           },
           "422": {
-            "description": "``missing_fields`` (``holder`` absent or blank) or ``invalid_parameter`` (``holder`` over 256 characters).",
+            "description": "``missing_fields`` (``holder`` absent or blank) or ``invalid_parameter`` (``holder`` or the ``name`` over 256 characters).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2325,10 +2334,12 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "The lease's name, for example a worker module's (``respond``).",
+            "description": "The lease's name, for example a worker module's (``respond``): at most 256 characters (``invalid_parameter``, ``param`` ``name``; opensrm-s11x), with no ``/``. A ``/``, even sent as ``%2F``, is decoded before routing, so the request reaches no route and gets the router's plain 404, not ``not_found``; so do ``.`` and ``..``, which a client normalises away (opensrm-lvbw).",
             "schema": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^/]+$"
             }
           }
         ],
@@ -2345,6 +2356,16 @@
           },
           "404": {
             "description": "``not_found``: no one holds the lease (never taken, released or expired).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "``invalid_parameter``: the ``name`` over 256 characters.",
             "content": {
               "application/json": {
                 "schema": {

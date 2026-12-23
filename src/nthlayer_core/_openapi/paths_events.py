@@ -110,19 +110,24 @@ PATHS: dict[str, dict] = {
                         "The rows (possibly none, when ``wait`` ran out), and "
                         "``next``: the last row's seq, or ``after`` when there "
                         "are none. Fewer rows than ``limit`` means the feed is "
-                        "read to its end for now."
+                        "read to its end for now. ``last_seq`` is the newest seq "
+                        "assigned, of any kind (0 for an empty feed): ``after`` "
+                        "above it means the cursor is ahead of the feed (a store "
+                        "restored from a backup), not caught up, and such a call "
+                        "is answered at once, without waiting (opensrm-s11x)."
                     ),
                     "content": {
                         "application/json": {
                             "schema": {
                                 "type": "object",
-                                "required": ["events", "next"],
+                                "required": ["events", "next", "last_seq"],
                                 "properties": {
                                     "events": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/Event"},
                                     },
                                     "next": {"type": "integer", "minimum": 0},
+                                    "last_seq": {"type": "integer", "minimum": 0},
                                 },
                             },
                         },
