@@ -154,3 +154,81 @@ def test_openapi_lists_changes_paths() -> None:
     page = item["get"]["responses"]["200"]["content"]["application/json"]["schema"]
     assert page["required"] == ["changes", "truncated", "next_offset"]
     assert "Change" in OPENAPI["components"]["schemas"]
+
+
+# -- LIMIT_CAP lockstep [opensrm-tu04.1.2.2.1] --
+
+_EXAMPLE_FOR_FORMAT = {"date-time": "2026-12-10T00:00:00Z"}
+
+
+def _query_for(operation: dict, limit: str) -> dict[str, str]:
+    """The operation's required query parameters with a valid value each,
+    plus ``limit``: enough for the handler to reach its limit parse."""
+    query = {"limit": limit}
+    for p in operation.get("parameters", []):
+        if p["in"] != "query" or not p.get("required"):
+            continue
+        schema = p.get("schema", {})
+        if "enum" in schema:
+            query[p["name"]] = schema["enum"][0]
+        else:
+            query[p["name"]] = _EXAMPLE_FOR_FORMAT.get(schema.get("format"), "checkout")
+    return query
+
+
+def _get_operations():
+    for path, item in OPENAPI["paths"].items():
+        if "get" in item:
+            yield path, item["get"]
+
+
+def _has_limit(operation: dict) -> bool:
+    return any(p["name"] == "limit" and p["in"] == "query"
+               for p in operation.get("parameters", []))
+
+
+def test_every_limit_parameter_publishes_the_server_cap() -> None:
+    """LIMIT_CAP and each spec ``maximum`` must bump together: the source
+    dicts in _openapi/paths_*.py carry the number, and regenerating the JSON
+    does not change it."""
+    from nthlayer_core.server import LIMIT_CAP
+
+    maxima = {
+        path: next(p["schema"]["maximum"] for p in op["parameters"] if p["name"] == "limit")
+        for path, op in _get_operations() if _has_limit(op)
+    }
+    assert maxima, "no GET operation documents a limit parameter"
+    assert maxima == {path: LIMIT_CAP for path in maxima}
+
+
+async def test_the_spec_documents_limit_on_exactly_the_routes_that_parse_it(tmp_path) -> None:
+    """A handler that parses ``limit`` answers ``limit=-1`` with 422
+    invalid_parameter naming it; the spec must document a limit (with its
+    maximum) on exactly those GET routes, so a new paginated route cannot
+    ship with its cap unpublished."""
+    from httpx import ASGITransport, AsyncClient
+
+    from nthlayer_core.server import app, set_store
+    from nthlayer_core.store import Store
+
+    store = Store(tmp_path / "test.db")
+    set_store(store)
+    parses_limit, documented = set(), set()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            for path, op in _get_operations():
+                if _has_limit(op):
+                    documented.add(path)
+                url = path.replace("{", "").replace("}", "")
+                r = await c.get(url, params=_query_for(op, "-1"))
+                body = r.json() if r.headers.get("content-type", "").startswith(
+                    "application/json") else {}
+                if (r.status_code == 422 and isinstance(body, dict)
+                        and body.get("error") == "invalid_parameter"
+                        and body.get("detail", {}).get("param") == "limit"):
+                    parses_limit.add(path)
+    finally:
+        store.close()
+        set_store(None)
+    assert len(parses_limit) >= 6
+    assert parses_limit == documented

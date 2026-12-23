@@ -49,6 +49,15 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
 - Test override: call `set_store(store)` / `set_catalogue(catalogue)`
   in test setup.
 
+## Invariants
+
+- `LIMIT_CAP` (`server.py`) and the `maximum` on every `limit` query
+  parameter in `src/nthlayer_core/_openapi/paths_*.py` bump together.
+  `scripts/regen_openapi.py` is necessary but not sufficient: the source
+  dicts carry the number themselves. `tests/test_openapi.py` fails when a
+  `maximum` differs from `LIMIT_CAP`, or when a GET route parses `limit`
+  without the spec documenting it (opensrm-tu04.1.2.2.1).
+
 ## CI / release
 
 - **Push/PR gate** (`.github/workflows/ci.yml`, opensrm-5vuz): runs
