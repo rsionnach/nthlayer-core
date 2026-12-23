@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.6.2](https://github.com/rsionnach/nthlayer-core/compare/v5.6.1...v5.6.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* refuse mistyped priority inputs and blank fields (opensrm-h45f) ([f7a9b46](https://github.com/rsionnach/nthlayer-core/commit/f7a9b46ea7d2f7038291dbc4c1d6cae28ea6e30e))
+
+
+### Code Refactoring
+
+* one type table for optional case fields (opensrm-h45f) ([ff1566c](https://github.com/rsionnach/nthlayer-core/commit/ff1566c15a19cd5ee78614f39b468a0bb97d632f))
+
 ## [5.6.1](https://github.com/rsionnach/nthlayer-core/compare/v5.6.0...v5.6.1) (2026-12-23)
 
 
