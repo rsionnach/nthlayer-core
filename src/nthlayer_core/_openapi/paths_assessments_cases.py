@@ -102,7 +102,8 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "``assessment_invalid``: the inner record lacks a "
                         "required field (id, service, kind, created_at), or "
-                        "has one that is null or not a string [opensrm-22dt]."
+                        "has one that is null, not a string or blank (empty "
+                        "or whitespace only) [opensrm-22dt, opensrm-h45f]."
                     ),
                     "content": {
                         "application/json": {
@@ -270,11 +271,14 @@ PATHS: dict[str, dict] = {
                 },
                 "422": {
                     "description": (
-                        "``missing_fields``: a required field is absent, null "
-                        "or not a string [opensrm-22dt]. ``case_invalid``: "
-                        "``priority``, ``service`` or ``briefing`` was sent "
-                        "and is not a string (``detail.fields`` names them) "
-                        "[opensrm-eq8w]."
+                        "``missing_fields``: a required field is absent, null, "
+                        "not a string or blank (empty or whitespace only) "
+                        "[opensrm-22dt, opensrm-h45f]. ``case_invalid``: "
+                        "``priority``, ``service``, ``briefing`` or "
+                        "``blast_radius`` was sent and is not a string, or "
+                        "``has_active_incident`` was sent and is not a "
+                        "boolean (``detail.fields`` names them; null counts "
+                        "as not sent) [opensrm-eq8w, opensrm-h45f]."
                     ),
                     "content": {
                         "application/json": {
@@ -807,11 +811,14 @@ SCHEMAS: dict[str, dict] = {
         ),
         "required": ["id", "kind", "created_at", "underlying_verdict"],
         "properties": {
-            "id": {"type": "string"},
-            "kind": {"type": "string"},
-            "created_at": {"type": "string", "format": "date-time"},
+            # Required strings must not be blank [opensrm-h45f]; minLength
+            # states the empty case, the handler also refuses whitespace only.
+            "id": {"type": "string", "minLength": 1},
+            "kind": {"type": "string", "minLength": 1},
+            "created_at": {"type": "string", "format": "date-time", "minLength": 1},
             "underlying_verdict": {
                 "type": "string",
+                "minLength": 1,
                 "description": "Verdict id that originated this case.",
             },
             "service": {"type": "string"},
