@@ -1190,6 +1190,29 @@ SCHEMAS: dict[str, dict] = {
                 "type": "array",
                 "items": {
                     "type": "object",
+                    "required": ["name", "type", "critical"],
+                    "properties": {
+                        "name": {"type": "string"},
+                        "type": {"type": "string"},
+                        "critical": {"type": "boolean"},
+                        "slo": {
+                            "type": "object",
+                            "description": (
+                                "The dependency's expected guarantees, as the "
+                                "parser holds them (v2 ``expected_availability`` "
+                                "and ``expected_latency_p99``). Only the keys the "
+                                "manifest sets; absent when it sets none "
+                                "(opensrm-sxur)."
+                            ),
+                            "minProperties": 1,
+                            "properties": {
+                                "availability": {"type": "number"},
+                                "latency_p99": {"type": "string"},
+                                "throughput": {"type": "string"},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
                     "additionalProperties": True,
                 },
             },

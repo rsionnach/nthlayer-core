@@ -128,6 +128,25 @@ class ManifestCatalogue:
             return None
 
 
+# A dependency's expected guarantees, as the parser holds them (v2
+# expected_availability / expected_latency_p99 map to slo.availability /
+# slo.latency_p99). workers' correlate compares trace edges against them
+# [opensrm-sxur].
+_DEPENDENCY_SLO_KEYS = ("availability", "latency_p99", "throughput")
+
+
+def _dependency_to_dict(d: Any) -> dict[str, Any]:
+    """One dependency: name, type and critical, plus ``slo`` with only the
+    guarantees the manifest sets, absent when it sets none."""
+    served: dict[str, Any] = {"name": d.name, "type": d.type, "critical": d.critical}
+    if d.slo is not None:
+        slo = {k: getattr(d.slo, k) for k in _DEPENDENCY_SLO_KEYS
+               if getattr(d.slo, k) is not None}
+        if slo:
+            served["slo"] = slo
+    return served
+
+
 def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
     """Convert a ReliabilityManifest to a JSON-serialisable dict for the API."""
     result: dict[str, Any] = {
@@ -197,14 +216,7 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
     ]
 
     # Dependencies
-    result["dependencies"] = [
-        {
-            "name": d.name,
-            "type": d.type,
-            "critical": d.critical,
-        }
-        for d in m.dependencies
-    ]
+    result["dependencies"] = [_dependency_to_dict(d) for d in m.dependencies]
 
     # Contracts
     if m.contracts:
