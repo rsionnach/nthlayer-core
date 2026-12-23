@@ -61,6 +61,9 @@ from nthlayer_core.auth import (
 )
 from nthlayer_core.catalogue import ManifestCatalogue, manifest_to_dict
 from nthlayer_core.store import (
+    CHILD_RELATION_KINDS,
+    CASE_OPTIONAL_STRING_FIELDS,
+    CHILD_TYPE,
     COMPONENT_STATE_RESERVED_KEY,
     EVENT_KINDS,
     LEASE_GRANTED,
@@ -163,8 +166,9 @@ async def _parse_json_body(request: Request) -> tuple[dict | None, JSONResponse 
 # CloudEvents auto-detect on POST /verdicts and /assessments.
 # Body with top-level ``specversion`` -> unwrap envelope before validation;
 # without -> treat as raw record (v1.5 back-compat). 400=envelope_invalid,
-# 422=record_invalid; envelope_version null|"1.0" lets callers distinguish
-# transport from domain errors.
+# 422=verdict_invalid (POST /verdicts) or assessment_invalid
+# (POST /assessments), CLAUDE.md hard rule 4; envelope_version
+# null|"1.0" lets callers distinguish transport from domain errors.
 # See docs/superpowers/decisions/envelope-contract-auto-detect-to-mandatory.md
 
 _ENVELOPE_REQUIRED_ATTRS = ("specversion", "type", "source", "id")
@@ -221,8 +225,12 @@ def _validate_required(
     error_code: str,
     envelope_version: str | None,
 ) -> JSONResponse | None:
-    """Check required fields on the inner record. Returns 422 on miss."""
-    missing = [f for f in required if f not in record]
+    """Check required fields on the inner record. Returns 422 on miss.
+
+    A field that is null or not a string counts as missing: every required
+    field here is a string, and a null one reached the insert's NOT NULL
+    constraint as a 500 [opensrm-22dt]."""
+    missing = [f for f in required if not isinstance(record.get(f), str)]
     if missing:
         return JSONResponse(
             {
@@ -338,19 +346,13 @@ async def whoami(request: Request) -> JSONResponse:
     })
 
 
-# What reads count as an outcome or reversal child (Store._with_derived): a
-# relation of these kinds, or a legacy row of this type [opensrm-bjlu].
-_CHILD_RELATION_KINDS = frozenset({"outcome_of", "reverses"})
-_CHILD_TYPE = "outcome_resolution"
-
-
 def _child_field(record: dict) -> str | None:
     """The field that makes ``record`` an outcome or reversal child, or None.
     Its relations have already been checked as a list of Relation entries."""
-    if record.get("type") == _CHILD_TYPE:
+    if record.get("type") == CHILD_TYPE:
         return "type"
     for entry in record.get("relations") or []:
-        if entry.get("kind") in _CHILD_RELATION_KINDS:
+        if entry.get("kind") in CHILD_RELATION_KINDS:
             return "relations"
     return None
 
@@ -988,7 +990,7 @@ async def post_change(request: Request) -> JSONResponse:
         )
     except Exception as e:
         return _store_error_response("post_change", e, change_id=change["id"])
-    if outcome == "duplicate":
+    if outcome == PUT_DUPLICATE:
         return JSONResponse({"id": change["id"], "duplicate": True}, status_code=200)
     return JSONResponse({"id": change["id"]}, status_code=201)
 
@@ -1228,16 +1230,27 @@ async def post_case(request: Request) -> JSONResponse:
     if err:
         return err
 
+    # A null or non-string required field is missing, as on POST /verdicts
+    # [opensrm-22dt]. An optional creation field, when sent, must be a string
+    # too: cases stores them as TEXT, so a number would read back as text and
+    # its own repeat would compare as a conflict [opensrm-eq8w].
     required = ("id", "kind", "created_at", "underlying_verdict")
-    missing = [f for f in required if f not in body]
+    missing = [f for f in required if not isinstance(body.get(f), str)]
     if missing:
         return JSONResponse(
             {"error": "missing_fields", "detail": {"fields": missing}},
             status_code=422,
         )
+    not_strings = [f for f in CASE_OPTIONAL_STRING_FIELDS
+                   if body.get(f) is not None and not isinstance(body[f], str)]
+    if not_strings:
+        return JSONResponse(
+            {"error": "case_invalid", "detail": {"fields": not_strings}},
+            status_code=422,
+        )
 
-    # Derive priority if not explicitly provided
-    if "priority" not in body:
+    # Derive priority if not explicitly provided (null counts as not provided)
+    if body.get("priority") is None:
         body["priority"] = _derive_priority(
             body.get("blast_radius"),
             body.get("has_active_incident", False),

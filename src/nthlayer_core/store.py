@@ -120,14 +120,6 @@ def _record_event(conn: sqlite3.Connection, kind: str, record_id: str, op: str) 
     )
 
 
-class ChangeConflict(Exception):
-    """A change was re-sent under an existing id with different content."""
-
-    def __init__(self, change_id: str):
-        super().__init__(f"change {change_id!r} exists with different content")
-        self.change_id = change_id
-
-
 def utc_key(timestamp: str) -> str:
     """An ISO 8601 timestamp with a timezone as fixed-width UTC text.
 
@@ -268,9 +260,29 @@ PUT_DUPLICATE = "duplicate"
 # from another principal is still the same record.
 _RECORD_CORE_STAMPS = frozenset({"recorded_by"})
 
+# Fields core stamps on a change, not the sender: a retry is a duplicate
+# whenever the rest matches, and keeps the first receipt's stamps.
+_CHANGE_CORE_STAMPS = frozenset({"received_at", "recorded_by"})
+
 # A case's fields as created, in its columns; the rest is its lifecycle.
+# The first four are present whenever the store sees a case: POST /cases
+# requires kind, created_at and underlying_verdict, and derives priority
+# when it is not sent (server.post_case).
 _CASE_CREATION_FIELDS = (
     "kind", "priority", "created_at", "underlying_verdict", "service", "briefing")
+_CASE_OPTIONAL_CREATION_FIELDS = frozenset({"service", "briefing"})
+# The creation fields POST /cases may leave out but, when sent, must send as
+# strings: the store's optional ones, and priority, which it derives when
+# absent [opensrm-eq8w].
+CASE_OPTIONAL_STRING_FIELDS = tuple(
+    f for f in _CASE_CREATION_FIELDS
+    if f == "priority" or f in _CASE_OPTIONAL_CREATION_FIELDS)
+
+# What reads count as an outcome or reversal child (Store._with_derived's
+# SQL names the same kinds and type): a relation of these kinds, or a legacy
+# row of this type. POST /verdicts refuses both [opensrm-bjlu].
+CHILD_RELATION_KINDS = frozenset({"outcome_of", "reverses"})
+CHILD_TYPE = "outcome_resolution"
 
 
 class RecordConflict(Exception):
@@ -282,10 +294,22 @@ class RecordConflict(Exception):
         self.record_id = record_id
 
 
-def _comparable(record: dict[str, Any]) -> Any:
+class ChangeConflict(RecordConflict):
+    """A change was re-sent under an existing id with different content."""
+
+    def __init__(self, change_id: str):
+        super().__init__("change", change_id)
+
+    @property
+    def change_id(self) -> str:
+        return self.record_id
+
+
+def _comparable(
+    record: dict[str, Any], stamps: frozenset[str] = _RECORD_CORE_STAMPS,
+) -> Any:
     """A record as stored JSON reads back, without core's stamps."""
-    return json.loads(json.dumps(
-        {k: v for k, v in record.items() if k not in _RECORD_CORE_STAMPS}))
+    return json.loads(json.dumps({k: v for k, v in record.items() if k not in stamps}))
 
 
 def _repeat_outcome(kind: str, incoming: dict[str, Any], stored: dict[str, Any]) -> str:
@@ -295,24 +319,15 @@ def _repeat_outcome(kind: str, incoming: dict[str, Any], stored: dict[str, Any])
 
 
 def _case_creation(case: dict[str, Any]) -> dict[str, Any]:
-    """A case body's creation fields as put_case stores them."""
-    return {
-        "kind": case["kind"],
-        "priority": case["priority"],
-        "created_at": _time_key(case["created_at"]),
-        "underlying_verdict": case["underlying_verdict"],
-        "service": case.get("service"),
-        "briefing": case.get("briefing"),
+    """A case body's creation fields as put_case stores them, keyed by
+    _CASE_CREATION_FIELDS: a required one must be there, an optional one
+    reads None when absent."""
+    creation = {
+        f: case.get(f) if f in _CASE_OPTIONAL_CREATION_FIELDS else case[f]
+        for f in _CASE_CREATION_FIELDS
     }
-
-
-# Fields core stamps on a change, not the sender: a retry is a duplicate
-# whenever the rest matches, and keeps the first receipt's stamps.
-_CHANGE_CORE_STAMPS = frozenset({"received_at", "recorded_by"})
-
-
-def _without_core_stamps(record: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in record.items() if k not in _CHANGE_CORE_STAMPS}
+    creation["created_at"] = _time_key(creation["created_at"])
+    return creation
 
 
 class InvalidComponentState(ValueError):
@@ -1434,7 +1449,7 @@ class Store(VerdictStore):
         """Store a change validated by nthlayer-common's parse_change.
 
         ``change`` is change_to_dict's record with core's ``received_at``.
-        Returns ``"created"``, or ``"duplicate"`` when the id is stored with
+        Returns PUT_CREATED, or PUT_DUPLICATE when the id is stored with
         identical content (core's received_at and recorded_by aside, so a
         retry from any caller keeps the first receipt's stamps). The check
         and the insert share one BEGIN IMMEDIATE transaction, so two
@@ -1447,8 +1462,10 @@ class Store(VerdictStore):
         with self.write_transaction() as conn:
             row = conn.execute("SELECT content FROM changes WHERE id = ?", (cid,)).fetchone()
             if row is not None:
-                if _without_core_stamps(json.loads(row["content"])) == _without_core_stamps(change):
-                    return "duplicate"
+                stored = json.loads(row["content"])
+                if _comparable(stored, _CHANGE_CORE_STAMPS) == _comparable(
+                        change, _CHANGE_CORE_STAMPS):
+                    return PUT_DUPLICATE
                 raise ChangeConflict(cid)
             conn.execute(
                 """INSERT INTO changes (id, service, environment, change_type,
@@ -1464,7 +1481,7 @@ class Store(VerdictStore):
                     json.dumps(change),
                 ),
             )
-        return "created"
+        return PUT_CREATED
 
     def query_changes(
         self,
