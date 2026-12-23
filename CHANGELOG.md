@@ -6,6 +6,18 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.5.1](https://github.com/rsionnach/nthlayer-core/compare/v5.5.0...v5.5.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* refuse null and non-string intake fields with 422 (opensrm-zkce) ([502b746](https://github.com/rsionnach/nthlayer-core/commit/502b746928363a485e0a7b3dfc874734baa5d18a))
+
+
+### Documentation
+
+* fold in advisory clarity and excellence notes · opensrm-zkce ([c802732](https://github.com/rsionnach/nthlayer-core/commit/c8027325749f93ec52bdd005765117bcb15bb544))
+
 ## [5.5.0](https://github.com/rsionnach/nthlayer-core/compare/v5.4.0...v5.5.0) (2026-12-23)
 
 
