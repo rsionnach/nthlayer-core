@@ -19,7 +19,7 @@ or refuse them, by a rule nobody wrote down.
 
 Roles: ``reader`` may call read methods (GET, HEAD, OPTIONS); ``writer``
 (workers, the adapter) and ``operator`` (a human at Bench) may call every
-route. ``/health`` is open. One record is operator-only: a verdict of type
+route. ``/health`` and ``/ready`` are open. One record is operator-only: a verdict of type
 ``approval`` (D2 rule 1, opensrm-mleh; checked in server.post_verdict, which
 is the only place the record's type is known).
 """
@@ -51,7 +51,7 @@ READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 # such as workers may not approve the action it proposed.
 APPROVAL_ROLES: frozenset[str] = frozenset({"operator"})
 # Routes that need no token: liveness probes run without credentials.
-OPEN_PATHS: frozenset[str] = frozenset({"/health"})
+OPEN_PATHS: frozenset[str] = frozenset({"/health", "/ready"})
 
 # The principal recorded when core runs without tokens. Reserved: a tokens
 # file may not name it, so a stamped "anonymous" always means "no auth".

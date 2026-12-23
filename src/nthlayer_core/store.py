@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,9 @@ from nthlayer_common.verdicts.store import (
     VerdictStore,
 )
 
-SCHEMA_VERSION = "1.10.0"
+from nthlayer_core import __version__ as core_version
+
+SCHEMA_VERSION = "1.11.0"
 
 _log = structlog.get_logger(__name__)
 
@@ -221,6 +224,34 @@ CREATE TABLE IF NOT EXISTS leases (
     recorded_by TEXT
 );
 """
+
+# Non-canonical verdict bodies [opensrm-5gpu, schema 1.11.0]: per producer
+# and per core release, how many POST /verdicts bodies core accepted that
+# common's from_dict refuses. verdict-wire-shape.md decision 1 flips
+# enforcement once the count is zero across a release, so it is kept per
+# release and outlives a restart. Never pruned: one row per producer and
+# release.
+_NONCANONICAL_DDL = """
+CREATE TABLE IF NOT EXISTS noncanonical_verdicts (
+    producer TEXT NOT NULL,
+    core_version TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    last_reason TEXT NOT NULL,
+    last_verdict_id TEXT NOT NULL,
+    PRIMARY KEY (producer, core_version)
+);
+"""
+
+
+@dataclass(frozen=True)
+class Noncanonical:
+    """Why a verdict body is non-canonical, and who sent it [opensrm-5gpu]."""
+
+    producer: str
+    reason: str
+
 
 LEASE_GRANTED = "granted"
 LEASE_RENEWED = "renewed"
@@ -586,6 +617,10 @@ class Store(VerdictStore):
             # it was stored as sent: an offset other than +00:00 compared by
             # its local text and granted a lease twice.
             for statement in _LEASES_DDL.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            # 1.10.0 -> 1.11.0 (opensrm-5gpu): the non-canonical count, new.
+            for statement in _NONCANONICAL_DDL.split(";"):
                 if statement.strip():
                     conn.execute(statement)
             if _predates(self._stored_schema_version(conn), (1, 10, 0)):
@@ -1273,23 +1308,63 @@ class Store(VerdictStore):
 
     # -- Idempotent puts (opensrm-rmf9) --
 
-    def put_verdict_once(self, verdict: dict[str, Any]) -> str:
+    def put_verdict_once(
+        self, verdict: dict[str, Any], *, noncanonical: Noncanonical | None = None,
+    ) -> str:
         """Write a verdict, or accept a repeat of one already written.
 
         PUT_CREATED when the id is new; PUT_DUPLICATE when it is stored with
-        the same content (core's own stamps aside), writing nothing; raises
-        RecordConflict when it is stored with different content. One write
-        transaction from the read to the insert, as put_change. Relations are
-        checked as put_verdict checks them, before anything is read.
+        the same content (core's own stamps aside), writing nothing else;
+        raises RecordConflict when it is stored with different content. One
+        write transaction from the read to the insert, as put_change.
+        Relations are checked as put_verdict checks them, before anything is
+        read.
+
+        With *noncanonical*, an accepted POST (created or repeated) is
+        counted for its producer and this core release in the same
+        transaction, so the count is exactly the POSTs enforcement would
+        have refused; a conflict counts nothing [opensrm-5gpu].
         """
         relations = parse_relations(verdict.get("relations"))
         with self.write_transaction() as conn:
             row = conn.execute(
                 "SELECT content FROM verdicts WHERE id = ?", (verdict["id"],)).fetchone()
             if row is not None:
-                return _repeat_outcome("verdict", verdict, json.loads(row["content"]))
-            self._insert_verdict(conn, verdict, relations)
-        return PUT_CREATED
+                result = _repeat_outcome("verdict", verdict, json.loads(row["content"]))
+            else:
+                self._insert_verdict(conn, verdict, relations)
+                result = PUT_CREATED
+            if noncanonical is not None:
+                self._count_noncanonical(conn, noncanonical, verdict["id"])
+        return result
+
+    @staticmethod
+    def _count_noncanonical(
+        conn: sqlite3.Connection, noncanonical: Noncanonical, verdict_id: str,
+    ) -> None:
+        now = _now_key()
+        conn.execute(
+            """INSERT INTO noncanonical_verdicts
+                   (producer, core_version, count, first_seen, last_seen,
+                    last_reason, last_verdict_id)
+               VALUES (?, ?, 1, ?, ?, ?, ?)
+               ON CONFLICT (producer, core_version) DO UPDATE SET
+                   count = count + 1,
+                   last_seen = excluded.last_seen,
+                   last_reason = excluded.last_reason,
+                   last_verdict_id = excluded.last_verdict_id""",
+            (noncanonical.producer, core_version, now, now, noncanonical.reason, verdict_id),
+        )
+
+    def noncanonical_counts(self) -> list[dict[str, Any]]:
+        """Every producer and release counted, most recently seen first, ties by
+        producer [opensrm-5gpu]."""
+        rows = self._get_conn().execute(
+            """SELECT producer, core_version, count, first_seen, last_seen,
+                      last_reason, last_verdict_id
+               FROM noncanonical_verdicts ORDER BY last_seen DESC, producer"""
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def put_assessment_once(self, assessment: dict[str, Any]) -> str:
         """put_verdict_once for an assessment."""
@@ -1994,7 +2069,8 @@ class Store(VerdictStore):
         reverses, annotates, cause; evidence and trigger do not). So no kept
         verdict names a pruned one by a retaining kind or by parent_ids.
         Only lifted change freezes are pruned; active freezes are always
-        preserved. rekor_anchors are never pruned.
+        preserved. rekor_anchors are never pruned. A change-feed (events) row
+        goes with the record it names, reported as ``events`` [opensrm-inf4].
 
         After the commit, logs ``core_retention_verdicts_kept`` with what the
         closure kept past the window (opensrm-lc9h).
@@ -2079,6 +2155,20 @@ class Store(VerdictStore):
             result = conn.execute("DELETE FROM suppressions WHERE suppressed_at < ?", (cutoff,))
             deleted["suppressions"] = result.rowcount
 
+            # Change feed: a row is a reference to a record, so it goes with
+            # the record it names. Its seq is not reused (AUTOINCREMENT), so
+            # a cursor past it reads on [opensrm-inf4].
+            result = conn.execute(
+                """DELETE FROM events WHERE
+                       (kind = 'verdict' AND NOT EXISTS
+                           (SELECT 1 FROM verdicts v WHERE v.id = events.record_id))
+                    OR (kind = 'assessment' AND NOT EXISTS
+                           (SELECT 1 FROM assessments a WHERE a.id = events.record_id))
+                    OR (kind = 'case' AND NOT EXISTS
+                           (SELECT 1 FROM cases c WHERE c.id = events.record_id))"""
+            )
+            deleted["events"] = result.rowcount
+
             # rekor_anchors: NEVER pruned (permanent)
 
         # Logged after the commit, so a run that rolls back reports nothing.
@@ -2090,6 +2180,10 @@ class Store(VerdictStore):
             cutoff=verdict_cutoff,
         )
         return deleted
+
+    def ping(self) -> None:
+        """Raise unless the store answers a read (GET /ready, opensrm-inf4)."""
+        self._get_conn().execute("SELECT value FROM schema_meta LIMIT 1").fetchone()
 
     # -- Table existence check --
 

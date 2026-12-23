@@ -191,7 +191,7 @@ class TestMigration:
         assert "changes" in tables
         assert "idx_changes_service_occurred" in indexes
         assert index_columns == ["service", "occurred_at"]
-        assert version == "1.10.0" == SCHEMA_VERSION
+        assert version == "1.11.0" == SCHEMA_VERSION
 
     def test_upgraded_store_takes_changes_and_keeps_old_rows(self, released_db):
         store = Store(released_db)

@@ -15,7 +15,7 @@
     "/health": {
       "get": {
         "summary": "Liveness probe",
-        "description": "Returns 200 with a fixed payload as long as the ASGI app is running. Does not check store connectivity \u2014 for that, query any /verdicts route and rely on the 5xx contract.",
+        "description": "Returns 200 with a fixed payload as long as the ASGI app is running. Does not check store connectivity: GET /ready does.",
         "operationId": "getHealth",
         "tags": [
           "meta"
@@ -43,6 +43,91 @@
                   "ok": {
                     "value": {
                       "status": "ok"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Readiness probe",
+        "description": "200 when core can serve: the store answers a read. 503 `not_ready` when it does not; the cause is logged server-side (`core_not_ready`), never sent. The catalogue is reported, not checked: an unset or missing manifests directory is a valid configuration [opensrm-inf4]. Open, like /health.",
+        "operationId": "getReady",
+        "tags": [
+          "meta"
+        ],
+        "responses": {
+          "200": {
+            "description": "Core is ready to serve.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ready"
+                },
+                "examples": {
+                  "ready": {
+                    "value": {
+                      "status": "ready",
+                      "checks": {
+                        "store": "ok",
+                        "catalogue": {
+                          "manifests": 3,
+                          "directory": "/etc/nthlayer/manifests"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The store did not answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "checks"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "not_ready"
+                      ]
+                    },
+                    "checks": {
+                      "type": "object",
+                      "required": [
+                        "store"
+                      ],
+                      "properties": {
+                        "store": {
+                          "type": "string",
+                          "enum": [
+                            "failed"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "examples": {
+                  "not_ready": {
+                    "value": {
+                      "status": "not_ready",
+                      "checks": {
+                        "store": "failed"
+                      }
                     }
                   }
                 }
@@ -349,6 +434,44 @@
           },
           "500": {
             "description": "``internal_error`` \u2014 opaque store failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/verdicts/-/noncanonical": {
+      "get": {
+        "summary": "Count of accepted non-canonical verdict bodies",
+        "description": "Per producer and core release: how many POST /verdicts bodies core accepted (201 or a 200 repeat) that nthlayer-common's `from_dict` refuses (verdict-wire-shape.md decision 1). Counted in the write's transaction and kept across restarts; never pruned. Each such POST is also logged as `verdict_noncanonical`. The producer is the envelope's `source`, else the body's `producer.system`, else `unknown`. Enforcement (opensrm-8qnc) waits for a release with no row [opensrm-5gpu].",
+        "operationId": "getNoncanonicalVerdicts",
+        "tags": [
+          "verdicts"
+        ],
+        "responses": {
+          "200": {
+            "description": "The counts, newest last_seen first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoncanonicalVerdicts"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "``internal_error`` \u2014 opaque store failure. Store/SQLite messages are never surfaced to the client (opensrm-9uow.1).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3180,6 +3303,58 @@
         },
         "additionalProperties": false
       },
+      "Ready": {
+        "type": "object",
+        "required": [
+          "status",
+          "checks"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready"
+            ]
+          },
+          "checks": {
+            "type": "object",
+            "required": [
+              "store",
+              "catalogue"
+            ],
+            "properties": {
+              "store": {
+                "type": "string",
+                "enum": [
+                  "ok"
+                ]
+              },
+              "catalogue": {
+                "type": "object",
+                "required": [
+                  "manifests",
+                  "directory"
+                ],
+                "properties": {
+                  "manifests": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "directory": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
       "Whoami": {
         "type": "object",
         "required": [
@@ -3209,6 +3384,65 @@
               "open",
               "insecure-no-auth"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NoncanonicalVerdicts": {
+        "type": "object",
+        "required": [
+          "core_version",
+          "producers"
+        ],
+        "properties": {
+          "core_version": {
+            "type": "string",
+            "description": "This server's release."
+          },
+          "producers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "producer",
+                "core_version",
+                "count",
+                "first_seen",
+                "last_seen",
+                "last_reason",
+                "last_verdict_id"
+              ],
+              "properties": {
+                "producer": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "core_version": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "first_seen": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "last_seen": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "last_reason": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "description": "from_dict's refusal, as `<Error>: <message>`."
+                },
+                "last_verdict_id": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
           }
         },
         "additionalProperties": false
