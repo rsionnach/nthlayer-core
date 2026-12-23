@@ -19,8 +19,9 @@ _NAME = {
         "most 256 characters (``invalid_parameter``, ``param`` ``name``; "
         "opensrm-s11x), with no ``/``. A ``/``, even sent as ``%2F``, is "
         "decoded before routing, so the request reaches no route and gets "
-        "the router's plain 404, not ``not_found``; so do ``.`` and ``..``, "
-        "which a client normalises away (opensrm-lvbw)."
+        "the router's plain 404, not ``not_found`` (opensrm-lvbw). The names "
+        "``.`` and ``..`` reach no route either: a client normalises them "
+        "out of the path."
     ),
     "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^/]+$"},
 }

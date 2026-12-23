@@ -201,6 +201,13 @@ def _predates(version: str | None, floor: tuple[int, int, int]) -> bool:
     return tuple(int(part) for part in parts) < floor
 
 
+def _predates_feed(version: str | None) -> bool:
+    """Whether a store's recorded schema version is older than 1.10.0, the
+    change feed and named leases: a store from before them, or one a release
+    from before them last opened (rolled back) [opensrm-s11x]."""
+    return _predates(version, (1, 10, 0))
+
+
 def _predates_time_keys(version: str | None) -> bool:
     """Whether a store's recorded schema version is older than 1.9.0."""
     return _predates(version, (1, 9, 0))
@@ -637,7 +644,7 @@ class Store(VerdictStore):
                 for statement in _EVENTS_DDL.split(";"):
                     if statement.strip():
                         conn.execute(statement)
-            if exists is None or _predates(stored, (1, 10, 0)):
+            if exists is None or _predates_feed(stored):
                 self._backfill_events(conn)
             # 1.9.0 -> 1.10.0 (opensrm-s85o): named leases, new; and a case
             # lease's expiry as _time_key's UTC text, compared as such, where
@@ -650,7 +657,7 @@ class Store(VerdictStore):
             for statement in _NONCANONICAL_DDL.split(";"):
                 if statement.strip():
                     conn.execute(statement)
-            if _predates(stored, (1, 10, 0)):
+            if _predates_feed(stored):
                 self._rekey_case_lease_expiry(conn)
 
     @staticmethod

@@ -29,8 +29,8 @@ opens a copy of the file this writes. Two stages, each with a different core:
 The file holds case-before and the assessment rb-shared (written with the
 feed, one feed row each), and case-during and the case rb-shared (written by
 the release, case-during leased there: no feed row at all), and records the
-release's schema version: 1.7.0 for 5.0.0, 1.9.0 for 5.2.0. The shared id is in two kinds, so the backfill has to
-key on kind and id, not on id alone.
+release's schema version: 1.7.0 for 5.0.0, 1.9.0 for 5.2.0. The shared id
+is in two kinds, so the backfill has to key on kind and id, not on id alone.
 """
 from __future__ import annotations
 
@@ -76,7 +76,8 @@ def main(stage: str, target: str) -> None:
                               "data": {"parent_ids": []}})
     elif stage == "released":
         if from_checkout:
-            raise SystemExit(f"imported this checkout's nthlayer_core ({source}), not a released wheel")
+            raise SystemExit(
+                f"imported this checkout's nthlayer_core ({source}), not a released wheel")
         if not path.exists():
             raise SystemExit(f"{path} does not exist; run the current stage first")
         store = Store(path)

@@ -569,7 +569,8 @@ Core-specific methods (not on the VerdictStore ABC):
   write appends none; `after`/`kinds`/`limit`; a seq is never reused; a
   pre-1.10.0 store is backfilled in created_at order, once, and a store
   rolled back to 5.0.0 and written there gets its missing rows
-  (`fixtures/rolled-back-5.0.0.sqlite3`, opensrm-s11x); listeners hear
+  (`fixtures/rolled-back-5.0.0.sqlite3` and `rolled-back-5.2.0.sqlite3`, the
+  last release before the feed, schema 1.9.0; opensrm-s11x); listeners hear
   each commit that moved the feed and nothing else.
 - `test_api_events.py` (opensrm-8fn6) — GET /events: the cursor and `next`,
   `kinds` repeated or comma-separated, paging by `next`, each malformed

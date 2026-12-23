@@ -1134,7 +1134,7 @@ class _FeedWaiters:
 _feed_waiters = _FeedWaiters()
 
 
-def _events_query_invalid(param: str, message: str) -> JSONResponse:
+def _invalid_parameter(param: str, message: str) -> JSONResponse:
     return JSONResponse(
         {"error": "invalid_parameter", "detail": {"param": param, "message": message}},
         status_code=422,
@@ -1148,10 +1148,10 @@ def _parse_kinds(params) -> tuple[tuple[str, ...] | None, JSONResponse | None]:
         return None, None
     kinds = tuple(dict.fromkeys(k for k in raw if k))
     if not kinds:
-        return None, _events_query_invalid("kinds", "must name at least one kind")
+        return None, _invalid_parameter("kinds", "must name at least one kind")
     unknown = [k for k in kinds if k not in EVENT_KINDS]
     if unknown:
-        return None, _events_query_invalid(
+        return None, _invalid_parameter(
             "kinds", f"unknown kinds {unknown}; allowed: {list(EVENT_KINDS)}")
     return kinds, None
 
@@ -1172,12 +1172,12 @@ async def get_events(request: Request) -> JSONResponse:
     if err:
         return err
     if after > _SQLITE_MAX_INT:
-        return _events_query_invalid("after", "too large")
+        return _invalid_parameter("after", "too large")
     limit, err = _parse_int_param(params, "limit", 100, max_value=LIMIT_CAP)
     if err:
         return err
     if limit < 1:
-        return _events_query_invalid("limit", "must be at least 1")
+        return _invalid_parameter("limit", "must be at least 1")
     wait, err = _parse_int_param(params, "wait", 0, max_value=EVENTS_WAIT_CAP)
     if err:
         return err
@@ -1406,11 +1406,7 @@ LEASE_NAME_MAX = 256
 
 def _lease_name_error(name: str) -> JSONResponse | None:
     if len(name) > LEASE_NAME_MAX:
-        return JSONResponse(
-            {"error": "invalid_parameter", "detail": {
-                "param": "name", "message": f"at most {LEASE_NAME_MAX} characters"}},
-            status_code=422,
-        )
+        return _invalid_parameter("name", f"at most {LEASE_NAME_MAX} characters")
     return None
 
 
