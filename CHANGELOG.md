@@ -6,6 +6,21 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.3.0](https://github.com/rsionnach/nthlayer-core/compare/v5.2.0...v5.3.0) (2026-12-23)
+
+
+### Features
+
+* GET /events serves the change feed with long-poll · opensrm-8fn6 ([6afaf14](https://github.com/rsionnach/nthlayer-core/commit/6afaf1417fee27a145c9bb3b84890ea06253c18e))
+* named leases at /leases/{name}; case lease keyed · opensrm-s85o ([eeb45ff](https://github.com/rsionnach/nthlayer-core/commit/eeb45ff6dcb04af600ac07110702fe0413b4af1f))
+* the store appends a change feed row in each write · opensrm-8fn6 ([6fe4d95](https://github.com/rsionnach/nthlayer-core/commit/6fe4d954606f52e05d96261d69d147b54c9a6b56))
+
+
+### Documentation
+
+* advisory tidy-ups · opensrm-emlf.1 ([b11af44](https://github.com/rsionnach/nthlayer-core/commit/b11af44841a318af0031c2fa6e2b59fd96087f20))
+* the change feed and named leases · opensrm-emlf.1 ([d00b70d](https://github.com/rsionnach/nthlayer-core/commit/d00b70d5cc99369ab0380446b9a8dad96249980c))
+
 ## [5.2.0](https://github.com/rsionnach/nthlayer-core/compare/v5.1.1...v5.2.0) (2026-12-22)
 
 
