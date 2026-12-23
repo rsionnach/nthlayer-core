@@ -1145,10 +1145,44 @@ SCHEMAS: dict[str, dict] = {
                 "type": "object",
                 "additionalProperties": {"type": "string"},
             },
+            "ownership": {
+                "type": "object",
+                "description": (
+                    "The owner's pointers, from the manifest's "
+                    "``opensrm.nthlayer.io/runbook`` and "
+                    "``opensrm.nthlayer.io/documentation`` annotations (v2; "
+                    "srm/v1: ``spec.ownership``). Only the keys the manifest "
+                    "sets; absent when it sets neither. Added in 5.4."
+                ),
+                "properties": {
+                    "runbook": {"type": "string", "minLength": 1},
+                    "documentation": {"type": "string", "minLength": 1},
+                },
+                "minProperties": 1,
+                "additionalProperties": False,
+            },
             "slos": {
                 "type": "array",
                 "items": {
                     "type": "object",
+                    "properties": {
+                        "indicator_query": {"type": "string"},
+                        "good_query": {
+                            "type": "string",
+                            "description": "A ratio SLO's good source. Added in 5.4.",
+                        },
+                        "total_query": {
+                            "type": "string",
+                            "description": "A ratio SLO's total source. Added in 5.4.",
+                        },
+                        "bad_query": {
+                            "type": "string",
+                            "description": (
+                                "A ratio SLO's bad source (OpenSLO bad over "
+                                "total; then no indicator_query). Added in 5.4."
+                            ),
+                        },
+                    },
                     "additionalProperties": True,
                 },
             },

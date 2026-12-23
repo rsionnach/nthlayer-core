@@ -635,3 +635,153 @@ class TestCatalogueUnit:
         cat = ManifestCatalogue(specs_dir)
         loaded = cat.load()
         assert loaded == ["good-service"]
+
+
+# -- Owner pointers and ratio sources [opensrm-tko8.3, opensrm-hyfe] --
+
+# The annotation block of OpenSRM v2 AUTHORING.md §7.2 and
+# spec/v2/examples/migration/api-full-v2.yaml, verbatim: where v2 keeps the
+# pointers v1's spec.ownership carried.
+_SPEC_ANNOTATIONS = {
+    "backstage.io/component-ref": "component:default/payment-api",
+    "backstage.io/techdocs-ref": "dir:.",
+    "opensrm.nthlayer.io/runbook": "https://wiki.example.com/payment-api-runbook",
+    "opensrm.nthlayer.io/documentation": "https://docs.example.com/payment-api",
+    "pagerduty.com/service-id": "PXXXXXX",
+    "slack.com/channel": "#payments-team",
+}
+
+
+def _ratio_part(query):
+    # OpenSLO v1 ratioMetric part (specification.md, vendored in
+    # nthlayer-common tests/fixtures/openslo/ratio-metric-v1.md).
+    return {"metricSource": {"type": "Prometheus", "spec": {"query": query}}}
+
+
+def _openslo(name, ratio):
+    return {
+        "apiVersion": "openslo/v1",
+        "kind": "SLO",
+        "metadata": {"name": name},
+        "spec": {
+            "indicator": {"metadata": {"name": name},
+                          "spec": {"ratioMetric": ratio}},
+            "objectives": [{"target": 0.999}],
+        },
+    }
+
+
+def _write_v2_service(specs_dir, name, annotations=None, slos=None):
+    metadata = {"name": name, "labels": {"tier": "critical"}}
+    if annotations is not None:
+        metadata["annotations"] = annotations
+    spec = {
+        "apiVersion": "opensrm.nthlayer.io/v2",
+        "kind": "ServiceManifest",
+        "metadata": metadata,
+        "spec": {
+            "owner": {"group": "group:default/payments"},
+            "service": {"name": name, "type": "api"},
+            "slo": slos or [],
+        },
+    }
+    (specs_dir / f"{name}.yaml").write_text(yaml.dump(spec))
+
+
+TOTAL = "sum(rate(http_requests_total[5m]))"
+GOOD = 'sum(rate(http_requests_total{status!~"5.."}[5m]))'
+BAD = 'sum(rate(http_requests_total{status=~"5.."}[5m]))'
+
+
+class TestOwnerPointers:
+    async def test_the_spec_annotations_are_served_as_ownership(
+        self, client, catalogue, specs_dir
+    ):
+        _write_v2_service(specs_dir, "payment-v2", _SPEC_ANNOTATIONS)
+        catalogue.load()
+        served = (await client.get("/manifests/payment-v2")).json()
+        assert served["ownership"] == {
+            "runbook": "https://wiki.example.com/payment-api-runbook",
+            "documentation": "https://docs.example.com/payment-api",
+        }
+
+    @pytest.mark.parametrize("key", ["runbook", "documentation"])
+    async def test_only_the_pointer_set_is_served(self, client, catalogue, specs_dir, key):
+        annotation = f"opensrm.nthlayer.io/{key}"
+        _write_v2_service(specs_dir, "one-pointer", {annotation: _SPEC_ANNOTATIONS[annotation]})
+        catalogue.load()
+        served = (await client.get("/manifests/one-pointer")).json()
+        assert served["ownership"] == {key: _SPEC_ANNOTATIONS[annotation]}
+
+    @pytest.mark.parametrize("annotations", [
+        pytest.param(None, id="no-annotations"),
+        pytest.param({"slack.com/channel": "#payments-team"}, id="other-annotations"),
+        pytest.param({"opensrm.nthlayer.io/runbook": ""}, id="empty-pointer"),
+    ])
+    async def test_no_pointer_serves_no_ownership(
+        self, client, catalogue, specs_dir, annotations
+    ):
+        _write_v2_service(specs_dir, "no-pointers", annotations)
+        catalogue.load()
+        served = (await client.get("/manifests/no-pointers")).json()
+        assert "ownership" not in served
+
+
+class TestRatioSources:
+    async def test_good_over_total_serves_both_and_no_bad(self, client, catalogue, specs_dir):
+        _write_v2_service(specs_dir, "good-total", slos=[
+            _openslo("availability", {"total": _ratio_part(TOTAL), "good": _ratio_part(GOOD)}),
+        ])
+        catalogue.load()
+        (slo,) = (await client.get("/manifests/good-total")).json()["slos"]
+        assert (slo["good_query"], slo["total_query"]) == (GOOD, TOTAL)
+        assert "bad_query" not in slo
+        assert slo["indicator_query"] == f"({GOOD}) / ({TOTAL})"
+
+    async def test_bad_over_total_serves_both_and_no_good(self, client, catalogue, specs_dir):
+        _write_v2_service(specs_dir, "bad-total", slos=[
+            _openslo("errors", {"total": _ratio_part(TOTAL), "bad": _ratio_part(BAD)}),
+        ])
+        catalogue.load()
+        (slo,) = (await client.get("/manifests/bad-total")).json()["slos"]
+        assert (slo["bad_query"], slo["total_query"]) == (BAD, TOTAL)
+        assert "good_query" not in slo
+        assert "indicator_query" not in slo
+
+    async def test_an_slo_with_no_ratio_serves_no_sources(self, client):
+        # The catalogue fixture's srm/v1 SLOs carry no ratio queries.
+        slos = (await client.get("/manifests/payment-api")).json()["slos"]
+        assert slos
+        for slo in slos:
+            assert not {"good_query", "total_query", "bad_query"} & set(slo)
+
+
+class TestPointerAndSourceSchema:
+    async def test_served_pointers_and_sources_validate(self, client, catalogue, specs_dir):
+        _write_v2_service(specs_dir, "full", _SPEC_ANNOTATIONS, slos=[
+            _openslo("availability", {"total": _ratio_part(TOTAL), "good": _ratio_part(GOOD)}),
+            _openslo("errors", {"total": _ratio_part(TOTAL), "bad": _ratio_part(BAD)}),
+        ])
+        catalogue.load()
+        served = (await client.get("/manifests/full")).json()
+        assert set(served["ownership"]) == {"runbook", "documentation"}
+        assert {k for s in served["slos"] for k in s} >= {"good_query", "bad_query", "total_query"}
+        assert not [e.message for e in _manifest_validator().iter_errors(served)]
+
+    @pytest.mark.parametrize("ownership", [
+        pytest.param({"runbook": "https://x", "slack": "#x"}, id="undefined-key"),
+        pytest.param({}, id="empty"),
+        pytest.param({"runbook": ""}, id="empty-pointer"),
+        pytest.param({"runbook": 5}, id="not-a-string"),
+    ])
+    async def test_schema_refuses_ownership_not_served(self, client, ownership):
+        served = (await client.get("/manifests/payment-api")).json()
+        validator = _manifest_validator()
+        assert not list(validator.iter_errors(served))
+        assert list(validator.iter_errors({**served, "ownership": ownership}))
+
+    @pytest.mark.parametrize("key", ["good_query", "total_query", "bad_query"])
+    async def test_schema_refuses_a_source_that_is_not_a_string(self, client, key):
+        served = (await client.get("/manifests/payment-api")).json()
+        slos = [{**served["slos"][0], key: ["x"]}]
+        assert list(_manifest_validator().iter_errors({**served, "slos": slos}))
