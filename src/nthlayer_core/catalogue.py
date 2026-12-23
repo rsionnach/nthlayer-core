@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import structlog
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from nthlayer_common.manifest import (
     load_manifest,
     threshold_to_v2_entry,
 )
-from nthlayer_common.manifest.models import ReliabilityManifest
+from nthlayer_common.manifest.models import Dependency, ReliabilityManifest
 
 logger = structlog.get_logger()
 
@@ -146,7 +147,18 @@ _DEPENDENCY_SLO_TYPES: dict[str, tuple[type, ...]] = {
 }
 
 
-def _dependency_to_dict(d: Any, service: str) -> dict[str, Any]:
+def _is_servable(key: str, value: object) -> bool:
+    """Whether a guarantee value may be served: the JSON type the OpenAPI
+    item declares for *key* (a bool is not a number here), and, for
+    availability, a finite ratio from 0 to 1."""
+    if isinstance(value, bool) or not isinstance(value, _DEPENDENCY_SLO_TYPES[key]):
+        return False
+    if key == "availability":
+        return math.isfinite(value) and 0 <= value <= 1
+    return True
+
+
+def _dependency_to_dict(d: Dependency, service: str) -> dict[str, Any]:
     """One dependency: name, type and critical, plus ``slo`` with only the
     guarantees the manifest sets, absent when it sets none. *service* names
     the owning manifest in the warning for a dropped value."""
@@ -154,15 +166,14 @@ def _dependency_to_dict(d: Any, service: str) -> dict[str, Any]:
     if d.slo is None:
         return served
     slo: dict[str, Any] = {}
-    for key, types in _DEPENDENCY_SLO_TYPES.items():
+    for key in _DEPENDENCY_SLO_TYPES:
         value = getattr(d.slo, key)
         if value is None:
             continue
-        if (isinstance(value, bool) or not isinstance(value, types)
-                or (key == "availability" and not 0 <= value <= 1)):
+        if not _is_servable(key, value):
             logger.warning("dependency_guarantee_dropped", service=service,
-                           dependency=d.name,
-                           key=key, value_type=type(value).__name__)
+                           dependency=d.name, key=key,
+                           value_type=type(value).__name__)
             continue
         slo[key] = value
     if slo:
