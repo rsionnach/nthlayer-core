@@ -10,8 +10,7 @@ PATHS: dict[str, dict] = {
             "summary": "Liveness probe",
             "description": (
                 "Returns 200 with a fixed payload as long as the ASGI app is "
-                "running. Does not check store connectivity — for that, query "
-                "any /verdicts route and rely on the 5xx contract."
+                "running. Does not check store connectivity: GET /ready does."
             ),
             "operationId": "getHealth",
             "tags": ["meta"],
@@ -33,6 +32,57 @@ PATHS: dict[str, dict] = {
                         },
                     },
                 },
+            },
+        },
+    },
+}
+
+PATHS["/ready"] = {
+    "get": {
+        "summary": "Readiness probe",
+        "description": (
+            "200 when core can serve: the store answers a read. 503 "
+            "`not_ready` when it does not; the cause is logged server-side "
+            "(`core_not_ready`), never sent. The catalogue is reported, not "
+            "checked: an unset or missing manifests directory is a valid "
+            "configuration [opensrm-inf4]. Open, like /health."
+        ),
+        "operationId": "getReady",
+        "tags": ["meta"],
+        "responses": {
+            "200": {
+                "description": "Core is ready to serve.",
+                "content": {"application/json": {
+                    "schema": {"$ref": "#/components/schemas/Ready"},
+                    "examples": {"ready": {"value": {
+                        "status": "ready",
+                        "checks": {"store": "ok", "catalogue": {
+                            "manifests": 3, "directory": "/etc/nthlayer/manifests"}},
+                    }}},
+                }},
+            },
+            "503": {
+                "description": "The store did not answer.",
+                "content": {"application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["status", "checks"],
+                        "properties": {
+                            "status": {"type": "string", "enum": ["not_ready"]},
+                            "checks": {
+                                "type": "object",
+                                "required": ["store"],
+                                "properties": {
+                                    "store": {"type": "string", "enum": ["failed"]},
+                                },
+                                "additionalProperties": False,
+                            },
+                        },
+                        "additionalProperties": False,
+                    },
+                    "examples": {"not_ready": {"value": {
+                        "status": "not_ready", "checks": {"store": "failed"}}}},
+                }},
             },
         },
     },
@@ -75,6 +125,31 @@ PATHS["/whoami"] = {
 }
 
 SCHEMAS: dict[str, dict] = {
+    "Ready": {
+        "type": "object",
+        "required": ["status", "checks"],
+        "properties": {
+            "status": {"type": "string", "enum": ["ready"]},
+            "checks": {
+                "type": "object",
+                "required": ["store", "catalogue"],
+                "properties": {
+                    "store": {"type": "string", "enum": ["ok"]},
+                    "catalogue": {
+                        "type": "object",
+                        "required": ["manifests", "directory"],
+                        "properties": {
+                            "manifests": {"type": "integer", "minimum": 0},
+                            "directory": {"type": ["string", "null"]},
+                        },
+                        "additionalProperties": False,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        "additionalProperties": False,
+    },
     "Whoami": {
         "type": "object",
         "required": ["principal", "roles", "auth"],

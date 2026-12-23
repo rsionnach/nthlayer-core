@@ -47,7 +47,8 @@ from nthlayer_common.verdicts.models import (
     Subject,
     Verdict,
 )
-from nthlayer_common.verdicts.serialise import to_dict
+from nthlayer_common.verdicts.serialise import from_dict, to_dict
+from nthlayer_core import __version__ as core_version
 from nthlayer_core.auth import (
     APPROVAL_ROLES,
     AuthMiddleware,
@@ -76,6 +77,7 @@ from nthlayer_core.store import (
     RecordConflict,
     ChangeConflict,
     InvalidComponentState,
+    Noncanonical,
     Store,
     parse_relations,
     utc_key,
@@ -291,7 +293,34 @@ def _parse_int_param(
 # -- Health --
 
 async def health(request: Request) -> JSONResponse:
+    """Liveness: the process answers. Touches nothing; GET /ready does."""
     return JSONResponse({"status": "ok"})
+
+
+async def ready(request: Request) -> JSONResponse:
+    """Readiness: core can serve, so a load balancer may send it traffic.
+
+    The store must answer a read; 503 ``not_ready`` when it does not, the
+    cause logged and not sent (CLAUDE.md rule 5). The catalogue is
+    reported, never failed: an unset or missing manifests directory is a
+    valid configuration (docs/deploying.md) [opensrm-inf4].
+    """
+    try:
+        await asyncio.to_thread(_get_store().ping)
+    except Exception as e:
+        logger.error("core_not_ready", check="store", error=str(e))
+        return JSONResponse(
+            {"status": "not_ready", "checks": {"store": "failed"}}, status_code=503)
+    catalogue = _get_catalogue()
+    return JSONResponse({
+        "status": "ready",
+        "checks": {
+            "store": "ok",
+            "catalogue": {"manifests": len(catalogue.list_all()),
+                          "directory": None if catalogue.directory is None
+                          else str(catalogue.directory)},
+        },
+    })
 
 
 async def whoami(request: Request) -> JSONResponse:
@@ -447,15 +476,60 @@ async def post_verdict(request: Request) -> JSONResponse:
         )
 
     record = _stamped(record, request)
+    noncanonical = _noncanonical(record, body if envelope_version else None)
     try:
-        result = _get_store().put_verdict_once(record)
+        result = _get_store().put_verdict_once(record, noncanonical=noncanonical)
     except RecordConflict as conflict:
         return _conflict_response(conflict)
     except Exception as e:
         return _store_error_response("post_verdict", e, verdict_id=record.get("id"))
+    if noncanonical is not None:
+        logger.info(
+            "verdict_noncanonical", verdict_id=record["id"],
+            producer=noncanonical.producer, reason=noncanonical.reason,
+        )
     if result == PUT_DUPLICATE:
         return JSONResponse({"id": record["id"], "duplicate": True}, status_code=200)
     return JSONResponse({"id": record["id"]}, status_code=201)
+
+
+# Longest producer and reason core keeps for the count [opensrm-5gpu].
+NONCANONICAL_FIELD_MAX = 256
+UNKNOWN_PRODUCER = "unknown"
+
+
+def _noncanonical(record: dict, envelope: dict | None) -> Noncanonical | None:
+    """Why common's from_dict refuses ``record``, and who sent it; None when
+    it reads. verdict-wire-shape.md decision 1: core still accepts the body,
+    and counts it by producer until enforcement [opensrm-5gpu].
+
+    The producer is the envelope's ``source``, else the body's
+    ``producer.system``, else ``unknown``.
+    """
+    try:
+        from_dict(record)
+        return None
+    except Exception as e:  # any refusal from_dict makes is non-canonical
+        reason = f"{type(e).__name__}: {e}"
+    producer = envelope.get("source") if envelope is not None else None
+    if not isinstance(producer, str) or not producer:
+        body_producer = record.get("producer")
+        system = body_producer.get("system") if isinstance(body_producer, dict) else None
+        producer = system if isinstance(system, str) and system else UNKNOWN_PRODUCER
+    return Noncanonical(producer=producer[:NONCANONICAL_FIELD_MAX],
+                        reason=reason[:NONCANONICAL_FIELD_MAX])
+
+
+async def get_noncanonical_verdicts(request: Request) -> JSONResponse:
+    """The count of accepted non-canonical POST /verdicts bodies, per producer
+    and core release, newest first [opensrm-5gpu]. ``core_version`` is this
+    server's release: enforcement (opensrm-8qnc) waits for a release with no
+    row."""
+    try:
+        rows = _get_store().noncanonical_counts()
+    except Exception as e:
+        return _store_error_response("get_noncanonical_verdicts", e)
+    return JSONResponse({"core_version": core_version, "producers": rows})
 
 
 async def get_verdicts(request: Request) -> JSONResponse:
@@ -1663,11 +1737,13 @@ async def get_stuck_action_requests(request: Request) -> JSONResponse:
 
 routes = [
     Route("/health", health, methods=["GET"]),
+    Route("/ready", ready, methods=["GET"]),
     Route("/whoami", whoami, methods=["GET"]),
     Route("/openapi.json", openapi_json, methods=["GET"]),
     # Verdicts (immutable — no PUT/PATCH)
     Route("/verdicts", post_verdict, methods=["POST"]),
     Route("/verdicts", get_verdicts, methods=["GET"]),
+    Route("/verdicts/-/noncanonical", get_noncanonical_verdicts, methods=["GET"]),
     Route("/verdicts/{verdict_id}", get_verdict, methods=["GET"]),
     Route("/verdicts/{verdict_id}/ancestors", get_verdict_ancestors, methods=["GET"]),
     Route("/verdicts/{verdict_id}/descendants", get_verdict_descendants, methods=["GET"]),
@@ -1714,14 +1790,68 @@ routes = [
     Route("/monitoring/stuck-action-requests", get_stuck_action_requests, methods=["GET"]),
 ]
 
+RETENTION_INTERVAL_ENV = "NTHLAYER_RETENTION_INTERVAL_SECONDS"
+DEFAULT_RETENTION_INTERVAL = 86400
+
+
+def retention_interval() -> int:
+    """Seconds between retention runs: the environment's, default a day; 0
+    turns the schedule off. Anything else raises ValueError, which stops
+    startup rather than serving a store that is never pruned
+    [opensrm-inf4]."""
+    raw = os.environ.get("NTHLAYER_RETENTION_INTERVAL_SECONDS")  # = RETENTION_INTERVAL_ENV
+    if raw is None:
+        return DEFAULT_RETENTION_INTERVAL
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"{RETENTION_INTERVAL_ENV} must be a whole number of seconds, got {raw!r}"
+        ) from None
+    if value < 0:
+        raise ValueError(f"{RETENTION_INTERVAL_ENV} must be 0 (off) or more, got {value}")
+    return value
+
+
+async def run_retention_once() -> dict[str, int] | None:
+    """One retention run, off the event loop; the deleted counts, or None
+    when it failed. A failure is logged, never raised: the next run tries
+    again, and serving goes on [opensrm-inf4]."""
+    try:
+        deleted = await asyncio.to_thread(_get_store().run_retention)
+    except Exception as e:
+        logger.error("core_retention_failed", error=str(e), error_type=type(e).__name__)
+        return None
+    logger.info("core_retention_run", deleted=deleted)
+    return deleted
+
+
+async def _retention_loop(interval: int) -> None:
+    """Retention at startup, then every *interval* seconds."""
+    while True:
+        await run_retention_once()
+        await asyncio.sleep(interval)
+
+
 @contextlib.asynccontextmanager
 async def _lifespan(_app: Starlette):
     """Resolve authentication before serving, so a tokens file that cannot
     be read stops startup rather than failing every request with a 500
     (an app served by plain ``uvicorn nthlayer_core.server:app``;
-    ``nthlayer-core serve`` has already resolved it) [opensrm-xgm4]."""
+    ``nthlayer-core serve`` has already resolved it) [opensrm-xgm4].
+
+    Then schedule store retention, which nothing ran before [opensrm-inf4];
+    a bad interval stops startup. The task is cancelled at shutdown."""
     get_auth()
-    yield
+    interval = retention_interval()
+    task = asyncio.create_task(_retention_loop(interval)) if interval else None
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 app = Starlette(

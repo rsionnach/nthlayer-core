@@ -108,7 +108,7 @@ def test_opening_adds_every_column_and_keeps_the_rest(released_db):
         assert _columns(released_db, table) == before[table] + added, table
     assert _row(released_db, "SELECT value FROM schema_meta WHERE key = 'schema_version'") == {
         "value": SCHEMA_VERSION}
-    assert SCHEMA_VERSION == "1.10.0"
+    assert SCHEMA_VERSION == "1.11.0"
 
 
 def test_reopening_an_upgraded_database_changes_nothing(released_db):

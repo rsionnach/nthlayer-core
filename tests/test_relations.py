@@ -449,7 +449,7 @@ class TestUpgrade:
             assert store.get_verdict("v-not-list")["relations"] == {"kind": "cause"}
             row = store._get_conn().execute(
                 "SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
-            assert row["value"] == SCHEMA_VERSION == "1.10.0"
+            assert row["value"] == SCHEMA_VERSION == "1.11.0"
         finally:
             store.close()
 

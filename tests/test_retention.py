@@ -312,5 +312,5 @@ class TestRetentionReturnsCorrectCounts:
         assert all(v == 0 for v in deleted.values())
         assert set(deleted.keys()) == {
             "verdicts", "assessments", "cases",
-            "change_freezes", "heartbeats", "suppressions",
+            "change_freezes", "heartbeats", "suppressions", "events",
         }

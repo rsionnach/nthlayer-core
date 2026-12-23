@@ -65,7 +65,7 @@ nthlayer-core/
                   # decision_id, else the verdict id).
     store.py      # Unified SQLite store: Store class formally
                   # implements VerdictStore ABC (opensrm-jmy.18 B0).
-                  # 14-table schema v1.10.0, WAL mode.
+                  # 15-table schema v1.11.0, WAL mode.
   tests/          # Full HTTP API + store + retention test suite
   tests/smoke/    # Walks every module via pkgutil + asserts every
                   # __all__ resolves; asserts CLI on PATH + --help
@@ -252,8 +252,11 @@ Uses a lookup dict, not regex.
 ### Other
 
 - `GET /health` → `{"status": "ok"}` — liveness check.
+- `GET /ready` → 200 `{status: "ready", checks: {store: "ok", catalogue: {manifests, directory}}}` \| 503 `{status: "not_ready", checks: {store: "failed"}}` — readiness: the store answers a read. The catalogue is reported, never failed (an unset manifests directory is valid). Open, like `/health` [opensrm-inf4].
+- `GET /verdicts/-/noncanonical` → 200 `{core_version, producers: [{producer, core_version, count, first_seen, last_seen, last_reason, last_verdict_id}]}` — the non-canonical count; producer is the envelope `source`, else the body's `producer.system`, else `unknown`. Each counted POST also logs `verdict_noncanonical` [opensrm-5gpu].
+- Retention runs from the server lifespan: at startup, then every `NTHLAYER_RETENTION_INTERVAL_SECONDS` (default 86400, `0` off), in a thread; `core_retention_run` / `core_retention_failed` [opensrm-inf4].
 
-## Store (SQLite, v1.10.0 schema)
+## Store (SQLite, v1.11.0 schema)
 
 Unified SQLite store, **owned exclusively by the core process**.
 Workers and bench access via the HTTP API — never directly.
@@ -273,7 +276,8 @@ Workers and bench access via the HTTP API — never directly.
 | `lineage` | Pre-computed transitive closure of `parent_ids`, the verdict-to-verdict chain only. |
 | `relations` | One row per entry of a verdict's typed `relations` (`source_id`, `kind`, `target_id`, `target_kind`), indexed by target and kind; not joined to `verdicts`, so assessment targets are kept. Added in 1.6.0, which backfills it from stored verdicts (entries common's `Relation` refuses are skipped and logged as `core_relations_backfill_skipped`) [opensrm-gz58]. |
 | `changes` | Deploy and config changes (`id`, `service`, `environment`, `change_type`, `occurred_at`, `received_at`, `content`), indexed by `(service, occurred_at)`. `service` is the bare name (`normalize_service_ref`) and `occurred_at` fixed-width UTC text, so ref forms match and text order is instant order. Never pruned (spec: no retention in v1). Added in 1.7.0 by `_migrate` [opensrm-l6qh.2]. |
-| `events` | The change feed (`seq` INTEGER PRIMARY KEY AUTOINCREMENT, `kind`, `record_id`, `op`, `at`), indexed by `(kind, seq)`. One row per verdict, assessment and case insert (`created`) and case lease, release or resolve (`updated`), in the write's transaction; `at` is the commit time as UTC text. AUTOINCREMENT, so a seq is never reused. Added in 1.10.0, which backfills one `created` row per stored record in `created_at` order (ties: verdicts, assessments, cases, then rowid); lifecycle changes before it are not replayed. Not pruned yet: retention of the feed and of rows a cursor has not passed is opensrm-inf4; a pruned record's row stays, and reading the record answers 404 [opensrm-8fn6]. |
+| `events` | The change feed (`seq` INTEGER PRIMARY KEY AUTOINCREMENT, `kind`, `record_id`, `op`, `at`), indexed by `(kind, seq)`. One row per verdict, assessment and case insert (`created`) and case lease, release or resolve (`updated`), in the write's transaction; `at` is the commit time as UTC text. AUTOINCREMENT, so a seq is never reused. Added in 1.10.0, which backfills one `created` row per stored record in `created_at` order (ties: verdicts, assessments, cases, then rowid); lifecycle changes before it are not replayed. `run_retention` deletes a row whose record it pruned, in the same transaction, whether or not a cursor has passed it: core keeps no consumer cursors, and the record already reads 404. A cursor past a deleted row reads on, since seq is never reused [opensrm-8fn6, opensrm-inf4]. |
+| `noncanonical_verdicts` | Count of accepted `POST /verdicts` bodies that common's `from_dict` refuses, keyed `(producer, core_version)`, with `count`, `first_seen`, `last_seen` (UTC text), `last_reason`, `last_verdict_id`. Written in `put_verdict_once`'s transaction, a 200 repeat included and a 409 not; never pruned. Added in 1.11.0. Feeds the enforcement decision in verdict-wire-shape.md decision 1 [opensrm-5gpu]. |
 | `leases` | Named leases (`name` PK, `holder`, `acquired_at`, `renewed_at`, `expires_at`, `recorded_by`), times as UTC text from core's clock; an expired row is no one's and is replaced by the next grant. Added in 1.10.0 [opensrm-s85o]. |
 | `schema_meta` | Schema version tracking. |
 

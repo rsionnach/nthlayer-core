@@ -102,6 +102,11 @@ curl localhost:8000/health
 {"status":"ok"}
 ```
 
+`/health` is liveness: it answers while the process runs. For a load
+balancer or an orchestrator's readiness probe use `/ready`, which reads the
+store and answers 503 `{"status":"not_ready"}` when it cannot. Both are open,
+with or without a tokens file [opensrm-inf4].
+
 ### 6. Post a verdict
 
 A verdict is the unit of recorded outcome in NthLayer. `POST /verdicts`
@@ -174,6 +179,7 @@ See Environment variables below.
 | `NTHLAYER_STORE_PATH` | SQLite database path | `nthlayer.db` (cwd-relative) |
 | `NTHLAYER_MANIFESTS_DIR` | Directory of OpenSRM YAML manifests | unset (catalogue empty) |
 | `NTHLAYER_CORE_TOKENS_FILE` | JSON file of token hashes, principals and roles | unset (no authentication; loopback only) |
+| `NTHLAYER_RETENTION_INTERVAL_SECONDS` | Seconds between store retention runs; `0` turns the schedule off | `86400` (daily) |
 
 **`NTHLAYER_STORE_PATH`** — when unset, the server opens `nthlayer.db`
 in the process's current working directory and SQLite's WAL mode adds
@@ -201,6 +207,15 @@ file) is NOT equivalent to unset — it resolves to the server's cwd,
 which usually IS a directory, so the catalogue silently scans cwd for
 `*.yaml` and `*.yml`. Leave the variable unset rather than setting it
 to empty.
+
+**`NTHLAYER_RETENTION_INTERVAL_SECONDS`**: the server runs store retention
+(365 days for verdicts and cases, 90 for assessments, change freezes and
+suppressions, 1 for heartbeats; see `docs/architecture.md`) once at startup
+and then every interval, off the request path. Each run logs
+`core_retention_run` with the rows it deleted; a failed run logs
+`core_retention_failed` and the next one tries again. `0` turns the schedule
+off, for a deployment that prunes some other way. A value that is not a whole
+number of seconds, or is negative, stops startup [opensrm-inf4].
 
 **`NTHLAYER_CORE_TOKENS_FILE`**: see [Authentication](#authentication).
 Unlike the manifests directory, a path that cannot be read, an empty value

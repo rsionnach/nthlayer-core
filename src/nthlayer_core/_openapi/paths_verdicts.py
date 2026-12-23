@@ -300,6 +300,44 @@ PATHS: dict[str, dict] = {
             },
         },
     },
+    "/verdicts/-/noncanonical": {
+        "get": {
+            "summary": "Count of accepted non-canonical verdict bodies",
+            "description": (
+                "Per producer and core release: how many POST /verdicts bodies "
+                "core accepted (201 or a 200 repeat) that nthlayer-common's "
+                "`from_dict` refuses (verdict-wire-shape.md decision 1). "
+                "Counted in the write's transaction and kept across restarts; "
+                "never pruned. Each such POST is also logged as "
+                "`verdict_noncanonical`. The producer is the envelope's "
+                "`source`, else the body's `producer.system`, else `unknown`. "
+                "Enforcement (opensrm-8qnc) waits for a release with no row "
+                "[opensrm-5gpu]."
+            ),
+            "operationId": "getNoncanonicalVerdicts",
+            "tags": ["verdicts"],
+            "responses": {
+                "200": {
+                    "description": "The counts, newest last_seen first.",
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/NoncanonicalVerdicts"},
+                    }},
+                },
+                "500": {
+                    "description": (
+                        "``internal_error`` — opaque store failure. "
+                        "Store/SQLite messages are never surfaced to the "
+                        "client (opensrm-9uow.1)."
+                    ),
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        },
+                    },
+                },
+            },
+        },
+    },
     "/verdicts/{verdict_id}": {
         "get": {
             "summary": "Get a verdict by id",
@@ -783,6 +821,38 @@ PATHS: dict[str, dict] = {
 
 
 SCHEMAS: dict[str, dict] = {
+    "NoncanonicalVerdicts": {
+        "type": "object",
+        "required": ["core_version", "producers"],
+        "properties": {
+            "core_version": {
+                "type": "string",
+                "description": "This server's release.",
+            },
+            "producers": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["producer", "core_version", "count", "first_seen",
+                                 "last_seen", "last_reason", "last_verdict_id"],
+                    "properties": {
+                        "producer": {"type": "string", "maxLength": 256},
+                        "core_version": {"type": "string"},
+                        "count": {"type": "integer", "minimum": 1},
+                        "first_seen": {"type": "string", "format": "date-time"},
+                        "last_seen": {"type": "string", "format": "date-time"},
+                        "last_reason": {
+                            "type": "string", "maxLength": 256,
+                            "description": "from_dict's refusal, as `<Error>: <message>`.",
+                        },
+                        "last_verdict_id": {"type": "string"},
+                    },
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "additionalProperties": False,
+    },
     "Verdict": {
         "type": "object",
         "description": (
