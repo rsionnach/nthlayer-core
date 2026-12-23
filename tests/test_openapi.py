@@ -204,8 +204,11 @@ def test_every_limit_parameter_publishes_the_server_cap() -> None:
 async def test_the_spec_documents_limit_on_exactly_the_routes_that_parse_it(tmp_path) -> None:
     """A handler that parses ``limit`` answers ``limit=-1`` with 422
     invalid_parameter naming it; the spec must document a limit (with its
-    maximum) on exactly those GET routes, so a new paginated route cannot
-    ship with its cap unpublished."""
+    maximum) on exactly those GET routes. Path parameters are sent as their
+    placeholder names, so a route that answers 404 for an unknown id before
+    it parses ``limit`` is not probed: today no GET route with a path
+    parameter takes ``limit``, and a documented limit on such a route still
+    fails here, because it never answers 422."""
     from httpx import ASGITransport, AsyncClient
 
     from nthlayer_core.server import app, set_store
