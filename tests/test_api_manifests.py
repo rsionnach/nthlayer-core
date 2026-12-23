@@ -2,6 +2,7 @@
 
 import copy
 import time
+import warnings
 
 import pytest
 import structlog
@@ -975,16 +976,29 @@ class TestLegacyDependencyGuarantees:
         (dep,) = manifest["dependencies"]
         return dep
 
-    async def test_a_percentage_availability_is_not_served(self, client, catalogue, specs_dir):
+    async def test_a_percentage_availability_is_served_as_a_ratio(
+        self, client, catalogue, specs_dir
+    ):
+        # The legacy format declares a percentage; served as the ratio v2
+        # declares, as generate's _expected_ratio converts it [opensrm-2rdw].
         dep = await self._served(client, catalogue, specs_dir,
                                  {"availability": 99.95, "latency_p99": "200ms"})
-        assert dep["slo"] == {"latency_p99": "200ms"}
+        assert dep["slo"] == {"availability": 99.95 / 100, "latency_p99": "200ms"}
+
+    @pytest.mark.parametrize("percent, ratio", [(0, 0.0), (99.9, 0.999), (100, 1.0)])
+    async def test_the_percentage_range_maps_to_the_ratio_range(
+        self, client, catalogue, specs_dir, percent, ratio
+    ):
+        dep = await self._served(client, catalogue, specs_dir, {"availability": percent})
+        assert dep["slo"]["availability"] == pytest.approx(ratio)
 
     @pytest.mark.parametrize("availability", [
         pytest.param(float("nan"), id="nan"),
         pytest.param(float("inf"), id="inf"),
         pytest.param(-0.5, id="negative"),
+        pytest.param(100.5, id="over-100-percent"),
         pytest.param(True, id="boolean"),
+        pytest.param("99.9", id="string"),
     ])
     async def test_a_non_ratio_availability_does_not_break_the_listing(
         self, client, catalogue, specs_dir, availability
@@ -992,19 +1006,63 @@ class TestLegacyDependencyGuarantees:
         dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
         assert "slo" not in dep
 
-    @pytest.mark.parametrize("availability", [0, 0.999, 1])
-    async def test_a_ratio_availability_is_served(
-        self, client, catalogue, specs_dir, availability
+    async def test_a_ratio_looking_value_is_still_a_percentage(
+        self, client, catalogue, specs_dir
     ):
-        dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
-        assert dep["slo"] == {"availability": availability}
+        # 0.999 in the legacy format means 0.999 percent, not 99.9.
+        dep = await self._served(client, catalogue, specs_dir, {"availability": 0.999})
+        assert dep["slo"]["availability"] == pytest.approx(0.00999)
 
     async def test_a_dropped_value_is_logged_with_its_manifest(
         self, client, catalogue, specs_dir
     ):
+        # 150 percent is out of range once converted; the warning reports the
+        # converted value's type (150 / 100 is a float) and the source format.
         with structlog.testing.capture_logs() as logs:
-            await self._served(client, catalogue, specs_dir, {"availability": 99.95})
+            await self._served(client, catalogue, specs_dir, {"availability": 150})
         dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
         assert dropped
-        assert {(e["service"], e["dependency"], e["key"], e["value_type"])
-                for e in dropped} == {("legacy-pay", "ledger", "availability", "float")}
+        assert {(e["service"], e["dependency"], e["key"], e["value_type"],
+                 e["source_format"]) for e in dropped} == {
+            ("legacy-pay", "ledger", "availability", "float", "legacy")}
+
+
+# v2 dependencies name their kind by the entity ref (opensrm spec/v2/AUTHORING.md
+# 7.5: "type: database is carried by the entity ref kind (resource: rather than
+# component:)"; schema.json definitions.Dependency has no type key). common
+# loads a dependency without the key as type api [opensrm-lvgx].
+class TestDependencyKind:
+    @pytest.mark.parametrize("ref, served", [
+        ("resource:default/payments-db", "resource"),
+        ("resource:default/redis", "resource"),
+        ("component:default/fraud-detection", "api"),
+    ])
+    async def test_the_kind_comes_from_the_ref(self, client, catalogue, specs_dir, ref, served):
+        (dep,) = await _dependencies(client, catalogue, specs_dir, [{"service": ref}])
+        assert dep["type"] == served
+
+    async def test_a_declared_type_is_still_served(self, client, catalogue, specs_dir):
+        # Deprecated in v2 (fyo4.1) but still read by common's parser.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            (dep,) = await _dependencies(client, catalogue, specs_dir, [
+                {"service": "resource:default/payments-db", "type": "database"}])
+        assert dep["type"] == "database"
+
+    async def test_a_legacy_database_keeps_its_type(self, client, catalogue, specs_dir):
+        # A legacy databases entry, shaped as nthlayer-common v6.3.0's
+        # tests/test_legacy_loader_shape_contract.py (lines 158-165, orders-db),
+        # loads as type database (that file's line 594); no service_ref, so
+        # the ref-kind rule never applies.
+        doc = {
+            "service": {"name": "legacy-orders", "team": "payments", "tier": "critical",
+                        "type": "api"},
+            "resources": [{"kind": "Dependencies", "name": "deps", "spec": {"databases": [
+                {"name": "orders-db", "type": "postgresql", "criticality": "critical"}]}}],
+        }
+        (specs_dir / "legacy-orders.yaml").write_text(yaml.dump(doc))
+        catalogue.load()
+        (manifest,) = [m for m in (await client.get("/manifests")).json()
+                       if m["name"] == "legacy-orders"]
+        (dep,) = manifest["dependencies"]
+        assert (dep["name"], dep["type"]) == ("orders-db", "database")
