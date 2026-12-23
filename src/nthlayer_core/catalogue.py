@@ -149,13 +149,12 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
     # parsers map both to Ownership. Only the keys set, and no ownership key
     # when neither is [opensrm-tko8.3]. A string only: the legacy loader copies
     # service.runbook_url untyped, where the v2 parser refuses a non-string.
-    pointers = {
-        key: value
-        for key in ("runbook", "documentation")
-        if m.ownership is not None
-        and isinstance(value := getattr(m.ownership, key), str)
-        and value
-    }
+    pointers: dict[str, str] = {}
+    if m.ownership is not None:
+        for key in ("runbook", "documentation"):
+            value = getattr(m.ownership, key)
+            if isinstance(value, str) and value:
+                pointers[key] = value
     if pointers:
         result["ownership"] = pointers
 

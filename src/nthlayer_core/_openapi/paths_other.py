@@ -1152,7 +1152,7 @@ SCHEMAS: dict[str, dict] = {
                     "``opensrm.nthlayer.io/runbook`` and "
                     "``opensrm.nthlayer.io/documentation`` annotations (v2; "
                     "srm/v1: ``spec.ownership``). Only the keys the manifest "
-                    "sets; absent when it sets neither. Added in 5.4."
+                    "sets; absent when it sets neither (opensrm-tko8.3)."
                 ),
                 "properties": {
                     "runbook": {"type": "string", "minLength": 1},
@@ -1169,17 +1169,17 @@ SCHEMAS: dict[str, dict] = {
                         "indicator_query": {"type": "string"},
                         "good_query": {
                             "type": "string",
-                            "description": "A ratio SLO's good source. Added in 5.4.",
+                            "description": "A ratio SLO's good source (opensrm-hyfe).",
                         },
                         "total_query": {
                             "type": "string",
-                            "description": "A ratio SLO's total source. Added in 5.4.",
+                            "description": "A ratio SLO's total source (opensrm-hyfe).",
                         },
                         "bad_query": {
                             "type": "string",
                             "description": (
                                 "A ratio SLO's bad source (OpenSLO bad over "
-                                "total; then no indicator_query). Added in 5.4."
+                                "total; then no indicator_query; opensrm-hyfe)."
                             ),
                         },
                     },
