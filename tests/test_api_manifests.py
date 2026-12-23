@@ -743,8 +743,16 @@ class TestLegacyRunbook:
         served = (await client.get("/manifests/legacy-svc")).json()
         assert served["ownership"] == {"runbook": "https://wiki.example.com/legacy-svc"}
 
-    async def test_a_non_string_runbook_url_is_not_served(self, client, catalogue, specs_dir):
-        self._write_legacy(specs_dir, 12345)
+    # "" is the one empty pointer that reaches core: the v2 parser already
+    # reads an empty annotation as no pointer.
+    @pytest.mark.parametrize("runbook_url", [
+        pytest.param(12345, id="not-a-string"),
+        pytest.param("", id="empty"),
+    ])
+    async def test_a_runbook_url_that_points_nowhere_is_not_served(
+        self, client, catalogue, specs_dir, runbook_url
+    ):
+        self._write_legacy(specs_dir, runbook_url)
         catalogue.load()
         served = (await client.get("/manifests/legacy-svc")).json()
         assert "ownership" not in served
@@ -797,6 +805,9 @@ class TestPointerAndSourceSchema:
         pytest.param({}, id="empty"),
         pytest.param({"runbook": ""}, id="empty-pointer"),
         pytest.param({"runbook": 5}, id="not-a-string"),
+        pytest.param({"documentation": ""}, id="empty-documentation"),
+        pytest.param({"documentation": 5}, id="documentation-not-a-string"),
+        pytest.param("https://x", id="not-an-object"),
     ])
     async def test_schema_refuses_ownership_not_served(self, client, ownership):
         served = (await client.get("/manifests/payment-api")).json()
@@ -804,7 +815,8 @@ class TestPointerAndSourceSchema:
         assert not list(validator.iter_errors(served))
         assert list(validator.iter_errors({**served, "ownership": ownership}))
 
-    @pytest.mark.parametrize("key", ["good_query", "total_query", "bad_query"])
+    @pytest.mark.parametrize(
+        "key", ["good_query", "total_query", "bad_query", "indicator_query"])
     async def test_schema_refuses_a_source_that_is_not_a_string(self, client, key):
         served = (await client.get("/manifests/payment-api")).json()
         slos = [{**served["slos"][0], key: ["x"]}]
