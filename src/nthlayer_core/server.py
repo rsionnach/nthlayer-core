@@ -936,7 +936,7 @@ async def get_assessment(request: Request) -> JSONResponse:
                 status_code=404,
             )
         return JSONResponse(result)
-    except Exception as e:  # one JSON cannot carry included
+    except Exception as e:  # also a stored record that JSONResponse cannot encode
         return _store_error_response("get_assessment", e, assessment_id=aid)
 
 
@@ -1182,9 +1182,9 @@ def _sendable(content: object) -> bool:
 
 
 def _with_records(store: Store, rows: list[dict]) -> list[dict]:
-    """``rows``, each with its ``record``: None when it is gone, or when it
-    holds what JSON cannot carry (a lone surrogate, NaN). One such record
-    would otherwise fail every page that holds it, and stop a consumer there
+    """``rows``, each with its ``record``: None when it is gone, is of a kind
+    this core does not know, or holds what JSON cannot carry (a lone
+    surrogate, NaN). One of the last would otherwise fail every page that holds it, and stop a consumer there
     for good."""
     records = store.feed_records(rows)
     if not _sendable(records):

@@ -47,7 +47,9 @@ _EVENT = {
                 "record as its own route returns it now, which may be later "
                 "than this row. Null when it no longer exists, holds what "
                 "JSON cannot carry, or is of a kind this core does not "
-                "know (opensrm-ppv4y)."
+                "know (opensrm-ppv4y). The record's own route tells the "
+                "first two apart: 404 when it is gone, 500 when it cannot "
+                "be sent."
             ),
         },
     },
