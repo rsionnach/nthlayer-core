@@ -45,8 +45,9 @@ _EVENT = {
             "description": (
                 "Only with ``include=record``, and then on every row: the "
                 "record as its own route returns it now, which may be later "
-                "than this row. Null when it no longer exists, or holds what "
-                "JSON cannot carry (opensrm-ppv4y)."
+                "than this row. Null when it no longer exists, holds what "
+                "JSON cannot carry, or is of a kind this core does not "
+                "know (opensrm-ppv4y)."
             ),
         },
     },

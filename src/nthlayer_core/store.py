@@ -1726,16 +1726,19 @@ class Store(VerdictStore):
     def feed_records(self, rows: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
         """The record each of ``rows`` (from events_after) names, as get_verdict,
         get_assessment or get_case returns it now, not as it was at that seq;
-        None for one that is gone. One batch of queries per kind [opensrm-ppv4y]."""
+        None for one that is gone, or of a kind this core does not know (a
+        newer one wrote it, then was rolled back). One batch of queries per
+        kind [opensrm-ppv4y]."""
+        tables = {EVENT_KIND_VERDICT: "verdicts", EVENT_KIND_ASSESSMENT: "assessments",
+                  EVENT_KIND_CASE: "cases"}
         ids: dict[str, list[str]] = {}
         for row in rows:
-            ids.setdefault(row["kind"], []).append(row["id"])
+            if row["kind"] in tables:
+                ids.setdefault(row["kind"], []).append(row["id"])
         found: dict[tuple[str, str], dict[str, Any]] = {}
         for kind, wanted in ids.items():
-            table = {EVENT_KIND_VERDICT: "verdicts", EVENT_KIND_ASSESSMENT: "assessments",
-                     EVENT_KIND_CASE: "cases"}[kind]
             stored = self._get_conn().execute(
-                f"SELECT * FROM {table} WHERE id IN (SELECT value FROM json_each(?))",
+                f"SELECT * FROM {tables[kind]} WHERE id IN (SELECT value FROM json_each(?))",
                 (json.dumps(wanted),),
             ).fetchall()
             if kind == EVENT_KIND_CASE:

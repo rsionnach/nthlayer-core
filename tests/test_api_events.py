@@ -328,6 +328,16 @@ class TestRecords:
                 if e["event"] == "core_feed_record_unsendable"] == [
             (1, "assessment", "bad0"), (2, "assessment", "bad1")]
 
+    async def test_a_kind_this_core_does_not_know_is_null(self, client, store):
+        """Written by a newer core, before a rollback."""
+        with store.write_transaction() as conn:
+            conn.execute("INSERT INTO events (kind, record_id, op, at) "
+                         "VALUES ('change', 'a1', 'created', ?)", (T0.isoformat(),))
+        store.put_assessment(_snapshot("a1"))
+        rows = await self._events(client)
+        assert [(r["kind"], r["record"] and r["record"]["id"]) for r in rows] == [
+            ("change", None), ("assessment", "a1")]
+
     async def test_a_waiting_call_gets_the_record_too(self, client, store):
         waiting = asyncio.create_task(self._events(client, wait=10))
         await asyncio.sleep(0.05)
@@ -353,3 +363,11 @@ class TestAssessmentById:
         resp = await client.get("/assessments/nope")
         assert (resp.status_code, resp.json()) == (
             404, {"error": "not_found", "detail": {"id": "nope"}})
+
+    async def test_one_that_cannot_be_sent_is_core_s_own_error(self, client, store):
+        store.put_assessment({**_snapshot("a1"), "data": {"x": float("nan")}})
+        with capture_logs() as logs:
+            resp = await client.get("/assessments/a1")
+        assert (resp.status_code, resp.json()["error"]) == (500, "internal_error")
+        assert [(e["handler"], e["assessment_id"]) for e in logs
+                if e["event"] == "core_store_error"] == [("get_assessment", "a1")]

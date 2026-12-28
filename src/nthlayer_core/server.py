@@ -928,13 +928,16 @@ async def get_assessments(request: Request) -> JSONResponse:
 async def get_assessment(request: Request) -> JSONResponse:
     """Get a single assessment by ID."""
     aid = request.path_params["assessment_id"]
-    result = _get_store().get_assessment(aid)
-    if result is None:
-        return JSONResponse(
-            {"error": "not_found", "detail": {"id": aid}},
-            status_code=404,
-        )
-    return JSONResponse(result)
+    try:
+        result = _get_store().get_assessment(aid)
+        if result is None:
+            return JSONResponse(
+                {"error": "not_found", "detail": {"id": aid}},
+                status_code=404,
+            )
+        return JSONResponse(result)
+    except Exception as e:  # one JSON cannot carry included
+        return _store_error_response("get_assessment", e, assessment_id=aid)
 
 
 # -- Deploy and config changes (opensrm-l6qh.2) --
