@@ -1107,7 +1107,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Maximum number of assessments to return. ``limit=0`` is accepted by the handler and returns an empty array (matches tu04.1.2 I1 fix). The server clamps requests above 1000 silently (opensrm-tu04.1.2.2). To read every assessment, follow ``GET /events`` with ``include=record``.",
+            "description": "Maximum number of assessments to return. ``limit=0`` is accepted by the handler and returns an empty array (matches tu04.1.2 I1 fix). The server clamps requests above 1000 silently (opensrm-tu04.1.2.2). To read every assessment, follow ``GET /events`` with ``kinds=assessment&include=record``.",
             "schema": {
               "type": "integer",
               "default": 100,

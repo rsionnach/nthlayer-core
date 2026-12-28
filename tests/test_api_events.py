@@ -4,7 +4,9 @@ Decision workers-event-triggered-reconcilers.md item 1:
 ``GET /events?after=<seq>&kinds=<...>&wait=<s>`` returns the rows after
 ``seq`` in order, long-polling up to ``wait`` seconds when there are none.
 These pin the cursor (``next``), the filters, the 422s, and that a long-poll
-answers as soon as a write lands rather than at its deadline.
+answers as soon as a write lands rather than at its deadline. Also
+``include=record`` and GET /assessments/{id}, the ways to read what an
+assessment row names [opensrm-ppv4y].
 """
 from __future__ import annotations
 

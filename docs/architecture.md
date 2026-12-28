@@ -168,11 +168,12 @@ Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
 One row per verdict, assessment and case insert, and per case lease,
 release and resolve, appended in the write's own transaction and numbered by
 `seq` in commit order (decision `workers-event-triggered-reconcilers.md`
-item 1). A row is a reference; consumers read the record through its route.
+item 1). A row is a reference; consumers read the record through its
+route, or ask for it with `include=record`.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next, last_seq}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `include=record` (each row gains `record`, what the record's own route returns now, or null when it is gone or holds what JSON cannot carry; an older core ignores the parameter, so its rows have no `record` key) [opensrm-ppv4y], `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`; `last_seq` = the newest seq of any kind (0 when empty): an `after` above it is a cursor ahead of the feed (a restored store), answered at once without waiting [opensrm-s11x]. 422 `invalid_parameter` `{param, message}`. |
+| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next, last_seq}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `include=record` (each row gains `record`, what the record's own route returns now, or null when it is gone, holds what JSON cannot carry or is of a kind this core does not know; an older core ignores the parameter, so its rows have no `record` key) [opensrm-ppv4y], `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`; `last_seq` = the newest seq of any kind (0 when empty): an `after` above it is a cursor ahead of the feed (a restored store), answered at once without waiting [opensrm-s11x]. 422 `invalid_parameter` `{param, message}`. |
 
 ### Named leases [opensrm-s85o]
 

@@ -1,7 +1,7 @@
 """OpenAPI spec fragment for /assessments and /cases routes.
 
-Authored for bead opensrm-tu04.1.3. Documents the two assessment routes
-(create + query) and the six case routes (create, query, fetch-by-id,
+Authored for bead opensrm-tu04.1.3. Documents the three assessment routes
+(create, query, fetch-by-id) and the six case routes (create, query, fetch-by-id,
 acquire-lease, release-lease, resolve). All store-error responses fall
 back to the shared ErrorEnvelope with the generic ``internal_error``
 code per opensrm-9uow.1.
@@ -157,7 +157,7 @@ PATHS: dict[str, dict] = {
                         "fix). The server clamps requests above 1000 "
                         "silently (opensrm-tu04.1.2.2). To read every "
                         "assessment, follow ``GET /events`` with "
-                        "``include=record``."
+                        "``kinds=assessment&include=record``."
                     ),
                     "schema": {"type": "integer", "default": 100, "minimum": 0, "maximum": 1000},
                 },
