@@ -925,6 +925,18 @@ async def get_assessments(request: Request) -> JSONResponse:
     return JSONResponse(results)
 
 
+async def get_assessment(request: Request) -> JSONResponse:
+    """Get a single assessment by ID."""
+    aid = request.path_params["assessment_id"]
+    result = _get_store().get_assessment(aid)
+    if result is None:
+        return JSONResponse(
+            {"error": "not_found", "detail": {"id": aid}},
+            status_code=404,
+        )
+    return JSONResponse(result)
+
+
 # -- Deploy and config changes (opensrm-l6qh.2) --
 
 
@@ -1141,19 +1153,44 @@ def _invalid_parameter(param: str, message: str) -> JSONResponse:
     )
 
 
-def _parse_kinds(params) -> tuple[tuple[str, ...] | None, JSONResponse | None]:
-    """``kinds`` repeated or comma-separated; absent means every kind."""
-    raw = [part.strip() for value in params.getlist("kinds") for part in value.split(",")]
+def _parse_names(
+    params, param: str, allowed: tuple[str, ...],
+) -> tuple[tuple[str, ...] | None, JSONResponse | None]:
+    """``param`` repeated or comma-separated; None when it is absent."""
+    raw = [part.strip() for value in params.getlist(param) for part in value.split(",")]
     if not raw:
         return None, None
-    kinds = tuple(dict.fromkeys(k for k in raw if k))
-    if not kinds:
-        return None, _invalid_parameter("kinds", "must name at least one kind")
-    unknown = [k for k in kinds if k not in EVENT_KINDS]
+    names = tuple(dict.fromkeys(n for n in raw if n))
+    if not names:
+        return None, _invalid_parameter(param, f"must name at least one of {list(allowed)}")
+    unknown = [n for n in names if n not in allowed]
     if unknown:
         return None, _invalid_parameter(
-            "kinds", f"unknown kinds {unknown}; allowed: {list(EVENT_KINDS)}")
-    return kinds, None
+            param, f"unknown {param} {unknown}; allowed: {list(allowed)}")
+    return names, None
+
+
+def _sendable(content: object) -> bool:
+    try:
+        JSONResponse(content)
+    except ValueError:  # UnicodeEncodeError is one
+        return False
+    return True
+
+
+def _with_records(store: Store, rows: list[dict]) -> list[dict]:
+    """``rows``, each with its ``record``: None when it is gone, or when it
+    holds what JSON cannot carry (a lone surrogate, NaN). One such record
+    would otherwise fail every page that holds it, and stop a consumer there
+    for good."""
+    records = store.feed_records(rows)
+    if not _sendable(records):
+        for i, record in enumerate(records):
+            if not _sendable(record):
+                records[i] = None
+                logger.warning("core_feed_record_unsendable", seq=rows[i]["seq"],
+                               kind=rows[i]["kind"], id=rows[i]["id"])
+    return [{**row, "record": record} for row, record in zip(rows, records, strict=True)]
 
 
 async def get_events(request: Request) -> JSONResponse:
@@ -1166,6 +1203,8 @@ async def get_events(request: Request) -> JSONResponse:
     item 1). ``last_seq`` is the newest seq assigned, of any kind: a cursor
     past it (a store restored from a backup) is answered at once, without
     waiting, so the caller can tell it from being caught up [opensrm-s11x].
+    ``include=record`` adds each row's ``record`` as its own route returns it
+    now, or null (see ``_with_records``) [opensrm-ppv4y].
     """
     params = request.query_params
     after, err = _parse_int_param(params, "after", 0)
@@ -1181,7 +1220,10 @@ async def get_events(request: Request) -> JSONResponse:
     wait, err = _parse_int_param(params, "wait", 0, max_value=EVENTS_WAIT_CAP)
     if err:
         return err
-    kinds, err = _parse_kinds(params)
+    kinds, err = _parse_names(params, "kinds", EVENT_KINDS)
+    if err:
+        return err
+    include, err = _parse_names(params, "include", ("record",))
     if err:
         return err
 
@@ -1209,6 +1251,8 @@ async def get_events(request: Request) -> JSONResponse:
                             woken.wait(), timeout=min(remaining, EVENTS_POLL_SECONDS))
                     except asyncio.TimeoutError:
                         pass
+        if include:
+            rows = _with_records(store, rows)
         # Read after the rows: seq only grows, so it is never below next.
         last_seq = store.last_seq()
     except Exception as e:
@@ -1814,6 +1858,7 @@ routes = [
     # Assessments
     Route("/assessments", post_assessment, methods=["POST"]),
     Route("/assessments", get_assessments, methods=["GET"]),
+    Route("/assessments/{assessment_id}", get_assessment, methods=["GET"]),
 
     # Deploy and config changes
     Route("/changes", post_change, methods=["POST"]),

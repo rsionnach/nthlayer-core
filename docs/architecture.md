@@ -151,6 +151,7 @@ one: it is the VerdictStore round-trip of what was written.
 |--------|------|----------|
 | `POST` | `/assessments` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content) \| 422 assessment_invalid (required: id, service, kind, created_at, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) \| 409 duplicate (different content). |
 | `GET` | `/assessments` | list; query params: `service`, `kind`, `limit` (default 100). |
+| `GET` | `/assessments/{assessment_id}` | the stored assessment \| 404 `not_found` [opensrm-ppv4y]. |
 
 ### Deploy and config changes [opensrm-l6qh.2]
 
@@ -171,7 +172,7 @@ item 1). A row is a reference; consumers read the record through its route.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next, last_seq}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`; `last_seq` = the newest seq of any kind (0 when empty): an `after` above it is a cursor ahead of the feed (a restored store), answered at once without waiting [opensrm-s11x]. 422 `invalid_parameter` `{param, message}`. |
+| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next, last_seq}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `include=record` (each row gains `record`, what the record's own route returns now, or null when it is gone or holds what JSON cannot carry; an older core ignores the parameter, so its rows have no `record` key) [opensrm-ppv4y], `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`; `last_seq` = the newest seq of any kind (0 when empty): an `after` above it is a cursor ahead of the feed (a restored store), answered at once without waiting [opensrm-s11x]. 422 `invalid_parameter` `{param, message}`. |
 
 ### Named leases [opensrm-s85o]
 
@@ -420,7 +421,8 @@ Core-specific methods (not on the VerdictStore ABC):
   and the insert of `/override`, in one `BEGIN IMMEDIATE` transaction
   (see the override child above). `build_child` gets the derived read.
 - `events_after(after, kinds=, limit=)` → the feed rows `{seq, kind, id, op,
-  at}` with seq > `after`, oldest first; `last_seq()` → the newest seq, 0 when
+  at}` with seq > `after`, oldest first; `feed_records(rows)` → the record each
+  names as its by-id read returns it now, or None; `last_seq()` → the newest seq, 0 when
   empty; `add_event_listener(fn)` → `fn()` runs on the committing thread after
   each commit that moved the feed (a listener that raises is logged as
   `core_event_listener_failed`, the write stands). `write_transaction` reads
@@ -577,7 +579,8 @@ Core-specific methods (not on the VerdictStore ABC):
   parameter's 422, and the long-poll: at once with rows, woken by a write
   well before its deadline, not answered by a write of a filtered-out kind,
   empty at its deadline, a write by another Store seen by polling, `wait`
-  clamped.
+  clamped. `include=record` (opensrm-ppv4y): each record as its own route
+  returns it, null for one that is gone or that JSON cannot carry.
 - `test_named_leases.py` (opensrm-s85o) — grant, renew (acquired_at kept,
   expiry extended), held by another (nothing changes), expired then granted
   afresh, expiry on core's clock, release by holder only, two holders racing

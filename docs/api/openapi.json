@@ -1107,7 +1107,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Maximum number of assessments to return. ``limit=0`` is accepted by the handler and returns an empty array (matches tu04.1.2 I1 fix). The server clamps requests above 1000 silently (opensrm-tu04.1.2.2); paginate via ``created_after`` for more.",
+            "description": "Maximum number of assessments to return. ``limit=0`` is accepted by the handler and returns an empty array (matches tu04.1.2 I1 fix). The server clamps requests above 1000 silently (opensrm-tu04.1.2.2). To read every assessment, follow ``GET /events`` with ``include=record``.",
             "schema": {
               "type": "integer",
               "default": 100,
@@ -1132,6 +1132,65 @@
           },
           "422": {
             "description": "Invalid query parameter (e.g. non-integer limit).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Store operation failed (opaque per opensrm-9uow.1).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/assessments/{assessment_id}": {
+      "get": {
+        "summary": "Fetch a single assessment by id",
+        "description": "Returns the assessment as stored. Responds 404 ``not_found`` for unknown ids (opensrm-ppv4y).",
+        "operationId": "getAssessmentById",
+        "tags": [
+          "assessments"
+        ],
+        "parameters": [
+          {
+            "name": "assessment_id",
+            "in": "path",
+            "required": true,
+            "description": "The assessment identifier.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The requested assessment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assessment"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No assessment with this id.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1980,7 +2039,7 @@
     "/events": {
       "get": {
         "summary": "Read the change feed",
-        "description": "Rows with ``seq`` greater than ``after``, oldest first: one per verdict, assessment and case insert and per case lease, release or resolve, numbered in commit order, so a cursor on ``seq`` never skips a committed row. A row is a reference: read the record through its own route. With no rows to return and ``wait`` above 0, the call long-polls up to ``wait`` seconds and answers as soon as a write adds one. ``next`` is the cursor for the following call. A store from before schema 1.10.0 is backfilled with one ``created`` row per record, in ``created_at`` order (opensrm-8fn6).",
+        "description": "Rows with ``seq`` greater than ``after``, oldest first: one per verdict, assessment and case insert and per case lease, release or resolve, numbered in commit order, so a cursor on ``seq`` never skips a committed row. A row is a reference: read the record through its own route, or ask for it with ``include=record``. With no rows to return and ``wait`` above 0, the call long-polls up to ``wait`` seconds and answers as soon as a write adds one. ``next`` is the cursor for the following call. A store from before schema 1.10.0 is backfilled with one ``created`` row per record, in ``created_at`` order (opensrm-8fn6).",
         "operationId": "getEvents",
         "tags": [
           "events"
@@ -2010,6 +2069,23 @@
                   "verdict",
                   "assessment",
                   "case"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "``record`` adds each row's record. A core older than the parameter ignores it: its rows have no ``record`` key. Any other value is 422.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "record"
                 ]
               }
             },
@@ -2074,7 +2150,7 @@
             }
           },
           "422": {
-            "description": "``invalid_parameter``: ``after``, ``wait`` or ``limit`` not a non-negative integer, ``after`` too large, ``limit`` 0, or ``kinds`` empty or naming an unknown kind; ``detail.param`` names it.",
+            "description": "``invalid_parameter``: ``after``, ``wait`` or ``limit`` not a non-negative integer, ``after`` too large, ``limit`` 0, or ``kinds`` or ``include`` empty or naming an unknown value; ``detail.param`` names it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3926,7 +4002,7 @@
           },
           "id": {
             "type": "string",
-            "description": "The record's id: read it through its route."
+            "description": "The record's id: read it through its route, or with ``include=record``."
           },
           "op": {
             "type": "string",
@@ -3939,6 +4015,13 @@
           "at": {
             "type": "string",
             "description": "When core committed the row, as UTC text; for a row backfilled at the 1.10.0 migration, the record's ``created_at``."
+          },
+          "record": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Only with ``include=record``, and then on every row: the record as its own route returns it now, which may be later than this row. Null when it no longer exists, or holds what JSON cannot carry (opensrm-ppv4y)."
           }
         }
       },
