@@ -20,7 +20,10 @@ _EVENT = {
             "description": "Commit order across every kind; never reused.",
         },
         "kind": {"type": "string", "enum": ["verdict", "assessment", "case"]},
-        "id": {"type": "string", "description": "The record's id: read it through its route."},
+        "id": {
+            "type": "string",
+            "description": "The record's id: read it through its route, or with ``include=record``.",
+        },
         "op": {
             "type": "string",
             "enum": ["created", "updated"],
@@ -37,6 +40,18 @@ _EVENT = {
                 "at the 1.10.0 migration, the record's ``created_at``."
             ),
         },
+        "record": {
+            "type": ["object", "null"],
+            "description": (
+                "Only with ``include=record``, and then on every row: the "
+                "record as its own route returns it now, which may be later "
+                "than this row. Null when it no longer exists, holds what "
+                "JSON cannot carry, or is of a kind this core does not "
+                "know (opensrm-ppv4y). The record's own route tells the "
+                "first two apart: 404 when it is gone, 500 when it cannot "
+                "be sent."
+            ),
+        },
     },
 }
 
@@ -51,7 +66,8 @@ PATHS: dict[str, dict] = {
                 "verdict, assessment and case insert and per case lease, release "
                 "or resolve, numbered in commit order, so a cursor on ``seq`` "
                 "never skips a committed row. A row is a reference: read the "
-                "record through its own route. With no rows to return and "
+                "record through its own route, or ask for it with "
+                "``include=record``. With no rows to return and "
                 "``wait`` above 0, the call long-polls up to ``wait`` seconds and "
                 "answers as soon as a write adds one. ``next`` is the cursor for "
                 "the following call. A store from before schema 1.10.0 is "
@@ -79,6 +95,22 @@ PATHS: dict[str, dict] = {
                     "schema": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["verdict", "assessment", "case"]},
+                    },
+                    "style": "form",
+                    "explode": True,
+                },
+                {
+                    "name": "include",
+                    "in": "query",
+                    "required": False,
+                    "description": (
+                        "``record`` adds each row's record. A core older than "
+                        "the parameter ignores it: its rows have no ``record`` "
+                        "key. Any other value is 422."
+                    ),
+                    "schema": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["record"]},
                     },
                     "style": "form",
                     "explode": True,
@@ -137,8 +169,8 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "``invalid_parameter``: ``after``, ``wait`` or ``limit`` "
                         "not a non-negative integer, ``after`` too large, "
-                        "``limit`` 0, or ``kinds`` empty or naming an unknown "
-                        "kind; ``detail.param`` names it."
+                        "``limit`` 0, or ``kinds`` or ``include`` empty or "
+                        "naming an unknown value; ``detail.param`` names it."
                     ),
                     "content": _ERROR,
                 },

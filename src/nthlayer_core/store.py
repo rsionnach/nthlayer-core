@@ -1708,7 +1708,8 @@ class Store(VerdictStore):
         """The feed rows with seq > ``after``, oldest first, at most ``limit``;
         ``kinds`` (a subset of EVENT_KINDS) narrows them. Each is
         ``{seq, kind, id, op, at}``: a reference, so a consumer reads the
-        record through its own route and sees reads' derived view."""
+        record through its own route, or with feed_records, and sees reads'
+        derived view."""
         sql = "SELECT seq, kind, record_id, op, at FROM events WHERE seq > ?"
         params: list[Any] = [after]
         if kinds:
@@ -1721,6 +1722,34 @@ class Store(VerdictStore):
             {"seq": r["seq"], "kind": r["kind"], "id": r["record_id"], "op": r["op"], "at": r["at"]}
             for r in rows
         ]
+
+    def feed_records(self, rows: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+        """The record each of ``rows`` (from events_after) names, as get_verdict,
+        get_assessment or get_case returns it now, not as it was at that seq;
+        None for one that is gone, or of a kind this core does not know (a
+        newer one wrote it, then was rolled back). One batch of queries per
+        kind [opensrm-ppv4y]."""
+        tables = {EVENT_KIND_VERDICT: "verdicts", EVENT_KIND_ASSESSMENT: "assessments",
+                  EVENT_KIND_CASE: "cases"}
+        ids: dict[str, list[str]] = {}
+        for row in rows:
+            if row["kind"] in tables:
+                ids.setdefault(row["kind"], []).append(row["id"])
+        found: dict[tuple[str, str], dict[str, Any]] = {}
+        for kind, wanted in ids.items():
+            stored = self._get_conn().execute(
+                f"SELECT * FROM {tables[kind]} WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(wanted),),
+            ).fetchall()
+            if kind == EVENT_KIND_CASE:
+                records = [self._apply_effective_state(dict(r)) for r in stored]
+            else:
+                records = [json.loads(r["content"]) for r in stored]
+                if kind == EVENT_KIND_VERDICT:
+                    records = self._with_derived(records)
+            found.update(((kind, r["id"]), record)
+                         for r, record in zip(stored, records, strict=True))
+        return [found.get((row["kind"], row["id"])) for row in rows]
 
     def last_seq(self) -> int:
         """The newest seq assigned, 0 for an empty feed."""

@@ -1,7 +1,7 @@
 """OpenAPI spec fragment for /assessments and /cases routes.
 
-Authored for bead opensrm-tu04.1.3. Documents the two assessment routes
-(create + query) and the six case routes (create, query, fetch-by-id,
+Authored for bead opensrm-tu04.1.3. Documents the three assessment routes
+(create, query, fetch-by-id) and the six case routes (create, query, fetch-by-id,
 acquire-lease, release-lease, resolve). All store-error responses fall
 back to the shared ErrorEnvelope with the generic ``internal_error``
 code per opensrm-9uow.1.
@@ -155,8 +155,9 @@ PATHS: dict[str, dict] = {
                         "``limit=0`` is accepted by the handler and "
                         "returns an empty array (matches tu04.1.2 I1 "
                         "fix). The server clamps requests above 1000 "
-                        "silently (opensrm-tu04.1.2.2); paginate via "
-                        "``created_after`` for more."
+                        "silently (opensrm-tu04.1.2.2). To read every "
+                        "assessment, follow ``GET /events`` with "
+                        "``kinds=assessment&include=record``."
                     ),
                     "schema": {"type": "integer", "default": 100, "minimum": 0, "maximum": 1000},
                 },
@@ -175,6 +176,52 @@ PATHS: dict[str, dict] = {
                 },
                 "422": {
                     "description": "Invalid query parameter (e.g. non-integer limit).",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        },
+                    },
+                },
+                "500": {
+                    "description": "Store operation failed (opaque per opensrm-9uow.1).",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+    "/assessments/{assessment_id}": {
+        "get": {
+            "summary": "Fetch a single assessment by id",
+            "description": (
+                "Returns the assessment as stored. Responds 404 ``not_found`` "
+                "for unknown ids (opensrm-ppv4y)."
+            ),
+            "operationId": "getAssessmentById",
+            "tags": ["assessments"],
+            "parameters": [
+                {
+                    "name": "assessment_id",
+                    "in": "path",
+                    "required": True,
+                    "description": "The assessment identifier.",
+                    "schema": {"type": "string"},
+                },
+            ],
+            "responses": {
+                "200": {
+                    "description": "The requested assessment.",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/Assessment"},
+                        },
+                    },
+                },
+                "404": {
+                    "description": "No assessment with this id.",
                     "content": {
                         "application/json": {
                             "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},

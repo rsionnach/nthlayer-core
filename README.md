@@ -40,9 +40,9 @@ Core exposes the following resources. All responses are JSON. Verdicts are immut
 | Resource | Endpoints |
 |---|---|
 | Verdicts | `POST /verdicts`, `GET /verdicts`, `GET /verdicts/{id}`, `GET /verdicts/{id}/ancestors`, `GET /verdicts/{id}/descendants`, `POST /verdicts/{id}/outcome` |
-| Assessments | `POST /assessments`, `GET /assessments` |
+| Assessments | `POST /assessments`, `GET /assessments`, `GET /assessments/{id}` |
 | Deploy and config changes | `POST /changes`, `GET /changes` |
-| Change feed | `GET /events` (rows after a `seq` cursor, long-poll with `wait`; opensrm-8fn6) |
+| Change feed | `GET /events` (rows after a `seq` cursor, each with its record on `include=record`, long-poll with `wait`; opensrm-8fn6) |
 | Named leases | `POST /leases/{name}`, `DELETE /leases/{name}`, `GET /leases/{name}` (opensrm-s85o) |
 | Cases | `POST /cases`, `GET /cases`, `GET /cases/{id}`, `PUT /cases/{id}/lease`, `DELETE /cases/{id}/lease`, `PUT /cases/{id}/resolve` |
 | Change freezes | `POST /change-freezes`, `GET /change-freezes`, `PUT /change-freezes/{name}/lift` |
