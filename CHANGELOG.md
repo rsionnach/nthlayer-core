@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.7.0](https://github.com/rsionnach/nthlayer-core/compare/v5.6.5...v5.7.0) (2026-12-28)
+
+
+### Features
+
+* read a feed row's record with the feed [opensrm-ppv4y] ([aa2e0ff](https://github.com/rsionnach/nthlayer-core/commit/aa2e0fff7beeace0974c7863b3dc191d84014076))
+
+
+### Documentation
+
+* point every feed description at include=record [opensrm-ppv4y] ([f838079](https://github.com/rsionnach/nthlayer-core/commit/f8380793cd0889befa13a454aae086f598fa3402))
+* say when a feed row's record is null [opensrm-ppv4y] ([e1df5fb](https://github.com/rsionnach/nthlayer-core/commit/e1df5fb247a608208e62b7c6039a50d8511cac3b))
+
 ## [5.6.5](https://github.com/rsionnach/nthlayer-core/compare/v5.6.4...v5.6.5) (2026-12-23)
 
 
