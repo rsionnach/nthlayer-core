@@ -287,6 +287,15 @@ class TestRecords:
             assert row["record"] == own.json()
         assert rows[1]["record"]["outcome"]["status"] == "confirmed"
 
+    async def test_every_row_of_one_record_has_it_as_it_is_now(self, client):
+        assert (await client.post("/cases", json=_case("c1"))).status_code == 201
+        lease = {"holder": "alice", "expires_at": "2999-01-01T00:00:00+00:00"}
+        assert (await client.put("/cases/c1/lease", json=lease)).status_code == 200
+        now = (await client.get("/cases/c1")).json()
+        assert now["lease_holder"] == "alice"
+        rows = await self._events(client)
+        assert [(r["op"], r["record"]) for r in rows] == [("created", now), ("updated", now)]
+
     async def test_an_expired_lease_is_not_shown_as_held(self, client, store):
         store.put_case(_case("c1"))
         with store.write_transaction() as conn:
