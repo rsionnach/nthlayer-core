@@ -63,6 +63,7 @@ UNSENDABLE = [
     pytest.param(_arrays(MAX_DEPTH), id="arrays-too-deep"),
     pytest.param(_objects(MAX_DEPTH), id="objects-too-deep"),
 ]
+assert len(UNSENDABLE) == 8
 SENDABLE = [
     pytest.param(r'"😀 NaN Infinity"', id="surrogate-pair-and-words"),
     pytest.param("1e308", id="large-float"),
@@ -301,6 +302,7 @@ STORED = [
     *STORED_NOT_JSON,
     pytest.param(json.loads(_arrays(MAX_DEPTH)), id="too-deep"),
 ]
+assert len(STORED) == 4
 
 
 def _unsendable_logs(logs) -> list[tuple]:
