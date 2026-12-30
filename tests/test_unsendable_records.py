@@ -50,13 +50,16 @@ def _objects(levels: int) -> str:
 
 # JSON text for one field's value. The record is level 1, so a value of 512
 # levels makes a record of 513.
-UNSENDABLE = [
+NOT_JSON = [
     pytest.param("NaN", id="nan"),
     pytest.param('{"slo": [1, NaN]}', id="nan-inside"),
     pytest.param("-Infinity", id="minus-infinity"),
     pytest.param("1e999", id="past-the-float-range"),
     pytest.param(r'"\ud800"', id="lone-surrogate"),
     pytest.param(r'{"\udfff": 1}', id="lone-surrogate-key"),
+]
+UNSENDABLE = [
+    *NOT_JSON,
     pytest.param(_arrays(MAX_DEPTH), id="arrays-too-deep"),
     pytest.param(_objects(MAX_DEPTH), id="objects-too-deep"),
 ]
@@ -124,7 +127,7 @@ async def _send(client, method: str, path: str, text: str):
 class TestTheseBodiesAreUnsendable:
     """The fixtures against the parser and the encoder, not core's check."""
 
-    @pytest.mark.parametrize("value", [p for p in UNSENDABLE if "deep" not in p.id])
+    @pytest.mark.parametrize("value", NOT_JSON)
     def test_python_parses_it_and_no_response_can_carry_it(self, value):
         parsed = json.loads(value)
         with pytest.raises(ValueError):
@@ -289,10 +292,13 @@ class TestEveryOtherBody:
 
 
 # What an older core could have stored, as the parsed value it held.
-STORED = [
+STORED_NOT_JSON = [
     pytest.param(float("nan"), id="nan"),
     pytest.param([float("-inf")], id="infinity"),
     pytest.param("\ud800", id="lone-surrogate"),
+]
+STORED = [
+    *STORED_NOT_JSON,
     pytest.param(json.loads(_arrays(MAX_DEPTH)), id="too-deep"),
 ]
 
@@ -464,7 +470,7 @@ class TestStoredRowsInLists:
 
 
 class TestStoredRowsById:
-    @pytest.mark.parametrize("bad", [p for p in STORED if p.id != "too-deep"])
+    @pytest.mark.parametrize("bad", STORED_NOT_JSON)
     async def test_a_verdict_is_core_s_own_500(self, client, store, bad):
         store.put_verdict(_verdict("v1", x=bad))
         with capture_logs() as logs:
