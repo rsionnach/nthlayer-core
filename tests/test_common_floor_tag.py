@@ -11,6 +11,7 @@ order, the parenthesised form) that a real declaration may take.
 from __future__ import annotations
 
 import importlib.util
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -234,7 +235,11 @@ def test_canary_tests_common_main_and_never_gates_a_pr():
     (job,) = canary["jobs"].values()
     ((_, checkout),) = _common_checkouts(job)
     assert checkout["with"]["ref"] == "main"
-    run = " ".join(step.get("run", "") for step in job["steps"])
+    # The whole command: a -k, an --ignore, a narrower path or an "|| true"
+    # would leave the canary green on less than the suite [opensrm-eni5].
     guard = "tests/test_dependency_declarations.py::test_declared_floor_is_the_version_under_test"
-    assert f"--deselect {guard}" in run
-    assert "--deselect" not in run.replace(f"--deselect {guard}", "")
+    (pytest_run,) = [step["run"] for step in job["steps"] if "pytest" in step.get("run", "")]
+    assert shlex.split(pytest_run) == [
+        "uv", "run", "pytest", "tests/", "--tb=short", "--deselect", guard]
+    for part in (job, *job["steps"]):
+        assert "continue-on-error" not in part and "if" not in part
