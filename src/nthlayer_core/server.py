@@ -82,8 +82,10 @@ from nthlayer_core.store import (
     Noncanonical,
     Store,
     child_value_problem,
+    column_problem,
     parse_relations,
     unsendable_field,
+    unstorable_field,
     utc_key,
 )
 
@@ -503,6 +505,18 @@ async def post_verdict(request: Request) -> JSONResponse:
             status_code=422,
         )
 
+    unstorable = unstorable_field(record)
+    if unstorable is not None:
+        field, message = unstorable
+        return JSONResponse(
+            {
+                "error": "verdict_invalid",
+                "detail": {"fields": [field], "message": message},
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
+
     # [opensrm-bjlu] Reads take an outcome child's outcome as the one in
     # effect, and a reverses child as a reversal, so a child stored here
     # would skip the checks /outcome and /override make in their write
@@ -691,12 +705,27 @@ def _child_of(
         outcome=outcome,
         verdict_type="outcome_resolution",
         pipeline_latency_ms=pipeline_latency_ms,
-        chain_depth=(_copyable_or_none(original.get("chain_depth")) or 0) + 1,
+        chain_depth=_child_depth(original.get("chain_depth")),
         parent_ids=[original_id],
         service=service,
         relations=relations,
     )
     return to_dict(child)
+
+
+def _child_depth(depth) -> int:
+    """One more than the original's ``chain_depth``, or 1 when that is no
+    depth (POST /verdicts takes any value the column holds) or the column
+    could not hold one more: neither may stop the child being written
+    [opensrm-jm60b]."""
+    counts = isinstance(depth, int) and not isinstance(depth, bool) and depth >= 0
+    return depth + 1 if counts and column_problem(depth + 1) is None else 1
+
+
+def _outcome_child_id(original_id: str, body: dict):
+    """The id the body asks for, as sent; ``out-<id>`` when absent or null."""
+    child_id = body.get("id")
+    return f"out-{original_id}" if child_id is None else child_id
 
 
 def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
@@ -706,7 +735,7 @@ def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
     return _child_of(
         original_id,
         original,
-        child_id=body.get("id", f"out-{original_id}"),
+        child_id=_outcome_child_id(original_id, body),
         timestamp=now,
         summary=f"Outcome of verdict {original_id}",
         outcome=Outcome(
@@ -781,10 +810,33 @@ def _child_values_refusal(body: dict, fields: tuple[str, ...]) -> JSONResponse |
     for field in fields:
         problem = child_value_problem(field, body.get(field))
         if problem is not None:
-            return JSONResponse(
-                {"error": "invalid_json", "detail": {"fields": [field], "message": problem}},
-                status_code=422,
-            )
+            return _field_refusal(field, problem)
+    return None
+
+
+def _field_refusal(field: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": "invalid_json", "detail": {"fields": [field], "message": message}},
+        status_code=422,
+    )
+
+
+def _outcome_columns_refusal(body: dict) -> JSONResponse | None:
+    """422 for an ``id`` the child's row could not take, or a
+    ``pipeline_latency_ms`` that is not a number it could; else None. Null is
+    not sent, for both [opensrm-jm60b]."""
+    problem = column_problem(body.get("id"))
+    if problem is not None:
+        return _field_refusal("id", f"id {problem}")
+    latency = body.get("pipeline_latency_ms")
+    if latency is None:
+        return None
+    if isinstance(latency, bool) or not isinstance(latency, (int, float)):
+        problem = "must be a number"
+    else:
+        problem = column_problem(latency)
+    if problem is not None:
+        return _field_refusal("pipeline_latency_ms", f"pipeline_latency_ms {problem}")
     return None
 
 
@@ -809,11 +861,12 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     if err:
         return err
 
-    err = _child_values_refusal(body, ("outcome_status", "resolution", "reasoning"))
+    err = (_child_values_refusal(body, ("outcome_status", "resolution", "reasoning"))
+           or _outcome_columns_refusal(body))
     if err:
         return err
 
-    child_id = body.get("id", f"out-{original_id}")
+    child_id = _outcome_child_id(original_id, body)
     try:
         result = store.record_outcome(
             original_id,

@@ -960,7 +960,7 @@ class Store(VerdictStore):
         the caller's write transaction. sqlite3.IntegrityError on a duplicate
         id, with nothing of this verdict written."""
         vid = verdict["id"]
-        parent_ids = verdict.get("parent_ids", [])
+        parent_ids = verdict.get("parent_ids") or []  # null on a root
         conn.execute(
             """INSERT INTO verdicts (id, type, service, created_at,
                pipeline_latency_ms, chain_depth, parent_ids, content)
@@ -2616,6 +2616,41 @@ def unsendable_field(record: dict[str, Any]) -> tuple[str, str] | None:
                 problem = f"{field}: holds NaN or Infinity, which JSON has no form for"
         if problem is not None:
             return field, problem
+    return None
+
+
+def column_problem(value: Any) -> str | None:
+    """Why SQLite could not hold ``value``, a parsed JSON value, in a column;
+    None when it could. Says nothing of whether it is the right type."""
+    if isinstance(value, (dict, list)):
+        return "must not be an object or array"
+    if isinstance(value, int) and not -(2**63) <= value < 2**63:
+        return "is an integer beyond 64 bits"
+    return None
+
+
+def unstorable_field(verdict: dict[str, Any]) -> tuple[str, str] | None:
+    """The first field of ``verdict`` that _insert_verdict could not write to
+    its column, or index as lineage, and why; None when there is none
+    [opensrm-jm60b]. The required fields are strings by then.
+
+    A value of the wrong type that the row can take is let through: refusing
+    those waits for opensrm-8qnc.
+    """
+    for field in ("service", "pipeline_latency_ms", "chain_depth"):
+        problem = column_problem(verdict.get(field))
+        if problem is not None:
+            return field, f"{field} {problem}"
+    parent_ids = verdict.get("parent_ids")
+    if parent_ids is None:
+        return None
+    if not isinstance(parent_ids, list):
+        # A string or an object would be indexed by its letters or its keys.
+        return "parent_ids", "parent_ids must be a list"
+    for index, parent_id in enumerate(parent_ids):
+        problem = "must not be null" if parent_id is None else column_problem(parent_id)
+        if problem is not None:
+            return "parent_ids", f"parent_ids[{index}] {problem}"
     return None
 
 
