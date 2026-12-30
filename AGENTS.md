@@ -94,12 +94,12 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
 - **Python dependencies:** `.github/workflows/lock-refresh.yml` upgrades
   `uv.lock` each Monday, with nthlayer-common at the floor tag, and keeps
   one pull request, "Refresh the locked dependencies", on the branch
-  `lock-refresh` (`scripts/propose_lock.py`). Nothing merges it by itself:
-  majors come along. If CI is red on it, push the fix to that branch; the
-  job then fails rather than overwrite it, for as long as the pull
-  request is open. It never moves the nthlayer-common floor (CLAUDE.md
-  rule 10).
+  `lock-refresh`. Majors come along, so nothing merges it by itself: the
+  owner does, by hand. If CI is red on it, push the fix to that branch; the
+  job then fails rather than overwrite it, for as long as the pull request
+  is open. It never moves the nthlayer-common floor (CLAUDE.md rule 10).
+  `scripts/propose_lock.py` is nthlayer-bench's, byte for byte: change both.
 - **GitHub Actions:** Dependabot (`.github/dependabot.yml`), Mondays.
   `.github/workflows/dependabot-automerge.yml` enables auto-merge for a
-  patch update; anything more needs a review. It has no Python entry: it
-  cannot read a path source outside this repo [opensrm-qr1w].
+  patch update; anything more needs a review. `dependabot.yml` has no Python
+  entry: Dependabot cannot read a path source outside this repo [opensrm-qr1w].

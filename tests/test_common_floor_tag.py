@@ -229,24 +229,43 @@ def test_ci_checks_out_common_at_the_floor_tag(job_name):
     assert checkout["with"]["ref"] == "${{ steps.floor.outputs.ref }}"
 
 
-def test_canary_tests_common_main_and_never_gates_a_pr():
-    """CI's test job with common at main, and nothing else changed: a -k, an
-    env, a shell or a continue-on-error that CI does not have would leave the
-    canary green on less than the suite [opensrm-eni5]."""
+# The canary is CI's test job with common at main, and nothing else changed: a
+# -k, an env, a shell or a continue-on-error that CI does not have would leave
+# it green on less than the suite [opensrm-eni5]. These tests hold for core's
+# two workflows only: do not copy them to another repo as they are.
+
+
+def _canary_and_ci_jobs():
+    (canary_job,) = _workflow(CANARY)["jobs"].values()
+    return canary_job, _workflow(CI)["jobs"]["test"]
+
+
+def test_canary_runs_daily_or_by_hand_and_never_gates_a_pr():
     canary, ci = _workflow(CANARY), _workflow(CI)
     assert canary.keys() == {"name", "on", "permissions", "jobs"}
     assert canary["on"] == {"schedule": [{"cron": "17 6 * * *"}], "workflow_dispatch": None}
     assert canary["permissions"] == ci["permissions"]
-    (job,), ci_job = canary["jobs"].values(), ci["jobs"]["test"]
+
+
+def test_canary_is_set_up_as_ci_is_with_common_at_main():
+    job, ci_job = _canary_and_ci_jobs()
     assert {k: v for k, v in job.items() if k != "steps"} == {
         k: v for k, v in ci_job.items() if k != "steps"}
-    core, common, uv, python, install, suite = job["steps"]
-    ci_core, _, ci_common, ci_uv, ci_python, ci_install, ci_suite = ci_job["steps"]
+    core, common, uv, python, install, _ = job["steps"]
+    # CI has one step more, the one that reads the floor's tag.
+    ci_core, _, ci_common, ci_uv, ci_python, ci_install, _ = ci_job["steps"]
     assert (core, install) == (ci_core, ci_install)
-    assert python["run"] == ci_python["run"] and python.keys() == ci_python.keys()
-    assert common["with"] == ci_common["with"] | {"ref": "main"}
-    assert common.keys() == ci_common.keys() and common["uses"] == ci_common["uses"]
+    # The one difference that matters: main, not the floor's tag.
+    assert common == ci_common | {"name": common["name"], "with": ci_common["with"] | {"ref": "main"}}
+    # Without CI's cache settings, which only save time.
     assert uv == {k: v for k, v in ci_uv.items() if k != "with"}
+    # The names may differ; what they run may not.
+    assert python == ci_python | {"name": python["name"]}
+
+
+def test_canary_runs_the_whole_suite_but_the_floor_guard():
+    job, ci_job = _canary_and_ci_jobs()
+    suite, ci_suite = job["steps"][-1], ci_job["steps"][-1]
     assert suite.keys() == ci_suite.keys()
     assert suite["working-directory"] == ci_suite["working-directory"]
     guard = "tests/test_dependency_declarations.py::test_declared_floor_is_the_version_under_test"

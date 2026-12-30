@@ -1023,9 +1023,9 @@ class TestLegacyDependencyGuarantees:
 
 class TestGuaranteeGuard:
     """An availability that is not a ratio is dropped from the dependency and
-    logged. Built from common's models, not a manifest: the legacy and v2
-    parsers of a common newer than core's floor refuse these at load, and
-    only srm/v1's still lets them through."""
+    logged. Built from common's models, not a manifest: common's v2 parser
+    refuses these at load, and so does its legacy parser after 6.3.0, core's
+    floor. The srm/v1 parser lets them through."""
 
     @staticmethod
     def _served(availability, source_format):
@@ -1037,7 +1037,8 @@ class TestGuaranteeGuard:
             (e["event"], e["service"], e["dependency"], e["key"], e["value_type"],
              e["source_format"]) for e in logs]
 
-    # A legacy availability is a percentage, logged as the ratio it became.
+    # A legacy availability is a percentage, logged as the ratio it became, or
+    # with its own type where it cannot be converted.
     @pytest.mark.parametrize("percentage, logged_type", [
         pytest.param(float("nan"), "float", id="nan"),
         pytest.param(float("inf"), "float", id="inf"),

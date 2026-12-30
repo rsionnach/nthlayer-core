@@ -464,7 +464,7 @@ def test_an_action_from_outside_github_is_pinned_to_a_commit():
         assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), uses
 
 
-def test_the_upgrade_runs_in_core_and_no_package_does():
+def test_the_upgrade_runs_in_core_and_builds_no_package():
     """In the sibling it would find nothing to propose, each week, and succeed."""
     core, _, _, _, upgrade, _, propose = _steps()
     assert upgrade["run"] == "uv lock --upgrade --no-build"
