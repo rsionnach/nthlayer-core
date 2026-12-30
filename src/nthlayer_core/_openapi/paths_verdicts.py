@@ -562,7 +562,8 @@ PATHS: dict[str, dict] = {
                                     "description": (
                                         "Optional explicit id for the new "
                                         "outcome_resolution verdict. "
-                                        "Defaults to ``out-<original_id>``."
+                                        "Defaults to ``out-<original_id>``, "
+                                        "also when null or blank."
                                     ),
                                 },
                                 "outcome_status": {

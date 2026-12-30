@@ -723,9 +723,11 @@ def _child_depth(depth) -> int:
 
 
 def _outcome_child_id(original_id: str, body: dict):
-    """The id the body asks for, as sent; ``out-<id>`` when absent or null."""
+    """The id the body asks for, as sent; ``out-<id>`` when absent, null or
+    blank: no path can address a blank id [opensrm-h45f]."""
     child_id = body.get("id")
-    return f"out-{original_id}" if child_id is None else child_id
+    absent = child_id is None or (isinstance(child_id, str) and not child_id.strip())
+    return f"out-{original_id}" if absent else child_id
 
 
 def _outcome_child(original_id: str, original: dict, body: dict) -> dict:

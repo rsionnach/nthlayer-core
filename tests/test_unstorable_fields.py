@@ -8,6 +8,7 @@ OpenAPI contract (_openapi/paths_verdicts.py); the bounds are SQLite's own
 (https://www.sqlite.org/datatype3.html, INTEGER up to 8 bytes, signed).
 """
 
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -93,12 +94,13 @@ class TestPostVerdict:
         (INT_MAX + 1, "is an integer beyond 64 bits"),
     ])
     async def test_a_parent_id_the_index_cannot_hold_is_refused(self, client, store, entry, why):
-        resp = await client.post("/verdicts", json=_verdict(parent_ids=["v0", entry]))
-        assert (resp.status_code, resp.json()) == (422, {
-            "error": "verdict_invalid",
-            "detail": {"fields": ["parent_ids"], "message": f"parent_ids[1] {why}"},
-            "envelope_version": None})
-        assert store.last_seq() == 0
+        for index, parent_ids in enumerate(([entry, "v0", "v2"], ["v0", entry, "v2"], ["v0", "v2", entry])):
+            resp = await client.post("/verdicts", json=_verdict(parent_ids=parent_ids))
+            assert (resp.status_code, resp.json()) == (422, {
+                "error": "verdict_invalid",
+                "detail": {"fields": ["parent_ids"], "message": f"parent_ids[{index}] {why}"},
+                "envelope_version": None})
+            assert store.last_seq() == 0
 
     async def test_null_parent_ids_is_a_root(self, client):
         """The contract: "null/absent on roots"."""
@@ -111,6 +113,19 @@ class TestPostVerdict:
             assert (await client.post("/verdicts", json=verdict)).status_code == 201
         ancestors = (await client.get("/verdicts/v1/ancestors")).json()
         assert {v["id"] for v in ancestors} == {"a", "b"}
+
+    @pytest.mark.parametrize(("sent", "row"), [
+        ({"pipeline_latency_ms": 7, "chain_depth": 3, "parent_ids": ["a", "b"]},
+         ("checkout", 7, 3, '["a", "b"]')),
+        ({"service": None, "parent_ids": None}, (None, None, 0, "[]")),
+        ({"parent_ids": []}, ("checkout", None, 0, "[]")),
+    ])
+    async def test_the_row_holds_what_was_sent(self, client, store, sent, row):
+        assert (await client.post("/verdicts", json=_verdict(**sent))).status_code == 201
+        with store.write_transaction() as conn:
+            assert tuple(conn.execute(
+                "SELECT service, pipeline_latency_ms, chain_depth, parent_ids "
+                "FROM verdicts WHERE id = 'v1'").fetchone()) == row
 
     async def test_an_envelope_says_it_was_one(self, client):
         resp = await client.post("/verdicts", json=_envelope(_verdict(chain_depth=[])))
@@ -158,13 +173,36 @@ class TestPostOutcome:
             "detail": {"fields": ["id"], "message": f"id {why}"}})
         assert store.last_seq() == 1
 
-    async def test_a_null_id_is_one_not_sent(self, client, store):
-        """It was 409 duplicate, which learn and respond read as already
-        written, with nothing written."""
+    @pytest.mark.parametrize("value", [None, "", "  "])
+    async def test_a_null_or_blank_id_is_one_not_sent(self, client, store, value):
+        """Null was 409 duplicate, which learn and respond read as already
+        written, with nothing written; blank stored a child no path can
+        address."""
         store.put_verdict(_verdict())
-        resp = await client.post("/verdicts/v1/outcome", json={"id": None})
+        resp = await client.post("/verdicts/v1/outcome", json={"id": value})
         assert (resp.status_code, resp.json()) == (201, {"id": "out-v1"})
         assert (await client.get("/verdicts/out-v1")).json()["id"] == "out-v1"
+
+    @pytest.mark.parametrize("value", ["mine", " mine ", 0, 7, False])
+    async def test_any_other_id_is_kept_as_sent(self, client, store, value):
+        store.put_verdict(_verdict())
+        resp = await client.post("/verdicts/v1/outcome", json={"id": value})
+        assert (resp.status_code, resp.json()) == (201, {"id": value})
+
+    async def test_an_unknown_verdict_is_404_whatever_the_body(self, client):
+        resp = await client.post("/verdicts/nope/outcome", content=b"not json")
+        assert (resp.status_code, resp.json()) == (
+            404, {"error": "not_found", "detail": {"id": "nope"}})
+
+    async def test_a_failed_write_is_a_500_that_says_nothing_of_the_store(
+            self, client, store, monkeypatch):
+        def fail(*args):
+            raise sqlite3.OperationalError("disk I/O error")
+        store.put_verdict(_verdict())
+        monkeypatch.setattr(store, "record_outcome", fail)
+        resp = await client.post("/verdicts/v1/outcome", json={})
+        assert (resp.status_code, resp.json()) == (500, {
+            "error": "internal_error", "detail": {"message": "store operation failed"}})
 
 
 class TestChildDepth:

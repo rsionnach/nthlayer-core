@@ -121,7 +121,7 @@ One such record used to fail every list and feed page that held it.
 | `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `override_not_open` (outcome in effect not pending; no `detail`; logged as `override_blocked_by_status`; opensrm-921s, opensrm-j6n1) \| 422 `validation_error` (schema failure, with `detail`) \| 422 `invalid_json` (body not valid JSON or not an object, or a value as under `/outcome`; with `detail`). |
 
 The `outcome_resolution` child is common's `to_dict` of a `Verdict`
-[opensrm-5lo1]: `id` (default `out-{original_id}`),
+[opensrm-5lo1]: `id` (default `out-{original_id}`, also for a null or blank one),
 `type="outcome_resolution"`, `created_at` (now UTC), producer
 `nthlayer-core`, subject `{type: custom, ref: original_id}`, judgment
 `{action: custom, confidence: 0.0, reasoning}`, `outcome = {status:

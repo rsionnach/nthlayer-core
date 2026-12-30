@@ -972,7 +972,7 @@ class Store(VerdictStore):
                 _time_key(verdict["created_at"]),
                 verdict.get("pipeline_latency_ms"),
                 verdict.get("chain_depth", 0),
-                json.dumps(parent_ids) if parent_ids else "[]",
+                json.dumps(parent_ids),
                 json.dumps(verdict),
             ),
         )
