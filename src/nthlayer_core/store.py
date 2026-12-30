@@ -1083,7 +1083,7 @@ class Store(VerdictStore):
                    ORDER BY l.hop_distance""",
                 (verdict_id,),
             ).fetchall()
-        return self._sendable_list(EVENT_KIND_VERDICT, rows)
+        return self._sendable_verdicts(rows)
 
     def descendants_of(self, verdict_id: str) -> list[dict[str, Any]]:
         conn = self._get_conn()
@@ -1094,7 +1094,7 @@ class Store(VerdictStore):
                ORDER BY l.hop_distance""",
             (verdict_id,),
         ).fetchall()
-        return self._sendable_list(EVENT_KIND_VERDICT, rows)
+        return self._sendable_verdicts(rows)
 
     # -- Lists leave out what no response can carry [opensrm-68mwp] --
 
@@ -1110,31 +1110,48 @@ class Store(VerdictStore):
         fetch = limit
         while True:
             rows = self._get_conn().execute(f"{sql} LIMIT ?", (*params, fetch)).fetchall()
-            records, unsendable = self._sendable(kind, rows)
-            if not unsendable:
-                return records
-            if len(records) >= limit or len(rows) < fetch:
+            found, unsendable = self._sendable(rows, derive=kind == EVENT_KIND_VERDICT)
+            if not unsendable or len(found) >= limit or len(rows) < fetch:
                 _warn_unsendable(kind, unsendable)
-                return records[:limit]
+                return [record for _, record in found[:limit]]
             fetch *= 2
 
-    def _sendable_list(self, kind: str, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
-        records, unsendable = self._sendable(kind, rows)
-        _warn_unsendable(kind, unsendable)
-        return records
+    def _sendable_verdicts(
+        self, rows: list[sqlite3.Row], *, derive: bool = True,
+    ) -> list[dict[str, Any]]:
+        found, unsendable = self._sendable(rows, derive=derive)
+        _warn_unsendable(EVENT_KIND_VERDICT, unsendable)
+        return [record for _, record in found]
 
     def _sendable(
-        self, kind: str, rows: list[sqlite3.Row],
-    ) -> tuple[list[dict[str, Any]], list[str]]:
-        """The records of ``rows`` (``id``, ``content``) as reads return them,
-        and the ids of those that no JSON response could carry."""
-        records, unsendable = _split_sendable(rows)
-        if kind != EVENT_KIND_VERDICT:
-            return records, unsendable
+        self, rows: list[sqlite3.Row], *, derive: bool,
+    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str]]:
+        """The records of ``rows`` (``id``, ``content``), each beside its row's
+        id, and the ids of those that no JSON response could carry. A core
+        before the intake check stored such records.
+
+        With ``derive`` they are verdicts, judged as reads return them: with
+        the outcome in effect, not the stored one it replaces.
+        """
+        unsendable: list[str] = []
+        loaded: list[tuple[sqlite3.Row, dict[str, Any]]] = []
+        for row in rows:
+            try:
+                loaded.append((row, json.loads(row["content"])))
+            except RecursionError:
+                unsendable.append(row["id"])
         untold: set[str] = set()
-        records = self._with_derived(records, untold)
-        unsendable += sorted(untold)
-        return [r for r in records if r["id"] not in untold], unsendable
+        if derive:
+            self._with_derived([record for _, record in loaded], untold)
+        found: list[tuple[str, dict[str, Any]]] = []
+        for row, record in loaded:
+            overlaid = derive and record["derived"]["outcome_in_effect_id"] is not None
+            check = overlaid or _suspect(row["content"])
+            if row["id"] in untold or (check and unsendable_field(record)):
+                unsendable.append(row["id"])
+            else:
+                found.append((row["id"], record))
+        return found, unsendable
 
     # -- Derived outcome state [opensrm-5lo1] --
 
@@ -1171,10 +1188,9 @@ class Store(VerdictStore):
         (one per target it resolves), is a fresh ``json.loads``, so no two
         returned dicts share an outcome object.
 
-        With ``untold``, a verdict whose outcome in effect no response could
-        carry, or which has a child nested too deep to read, has its id added
-        there, for the caller to leave out rather than show with an outcome
-        that is not in effect.
+        With ``untold``, a verdict with an outcome child nested too deep to
+        read has its id added there, for the caller to leave out: its outcome
+        in effect cannot be told. Without, that raises RecursionError.
         """
         ids = sorted({v["id"] for v in verdicts if isinstance(v.get("id"), str)})
         reversed_ids: set[str] = set()
@@ -1236,8 +1252,6 @@ class Store(VerdictStore):
                     key=lambda cid: _receipt_key(children[cid][1], children[cid][0]),
                 )
                 verdict["outcome"] = _child_outcome(children[in_effect_id][1])
-                if untold is not None and unsendable_field({"outcome": verdict["outcome"]}):
-                    untold.add(vid)
             verdict["derived"] = {
                 "reversed": vid in reversed_ids,
                 "outcome_in_effect_id": in_effect_id,
@@ -1802,11 +1816,13 @@ class Store(VerdictStore):
                 (json.dumps(wanted),),
             ).fetchall()
             if kind == EVENT_KIND_CASE:
-                records = [self._apply_effective_state(dict(r)) for r in stored]
+                records = [(r["id"], self._apply_effective_state(dict(r))) for r in stored]
             else:
-                records, left_out = self._sendable(kind, stored)
+                records, left_out = self._sendable(stored, derive=kind == EVENT_KIND_VERDICT)
                 unsendable.update((kind, record_id) for record_id in left_out)
-            found.update(((kind, record["id"]), record) for record in records)
+            # By the row's id, as the feed names it: a record's own can be a
+            # number (POST /outcome keeps the id it is sent).
+            found.update(((kind, record_id), record) for record_id, record in records)
         for row in rows:
             if (row["kind"], row["id"]) in unsendable:
                 _log.warning("core_feed_record_unsendable",
@@ -1977,9 +1993,7 @@ class Store(VerdictStore):
                )""",
             (cutoff,),
         ).fetchall()
-        records, unsendable = _split_sendable(rows)
-        _warn_unsendable(EVENT_KIND_VERDICT, unsendable)
-        return records
+        return self._sendable_verdicts(rows, derive=False)
 
     # -- Suppression operations --
 
@@ -2581,37 +2595,16 @@ def unsendable_field(record: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def _sendable_record(content: str) -> dict[str, Any] | None:
-    """The record stored as ``content``, or None when no JSON response could
-    carry it. A core before the intake check stored such records.
-
-    The checks on the text spare almost every row the full one: json.dumps
-    wrote it, so NaN, Infinity and a surrogate's escape are in it literally,
-    and it has a bracket for every level.
+def _suspect(content: str) -> bool:
+    """Whether a stored record's text could hold what no response can carry,
+    which spares almost every row ``unsendable_field``. json.dumps wrote it,
+    so NaN, Infinity and a surrogate's escape are in it literally, and it has
+    a bracket for every level.
     """
-    try:
-        record = json.loads(content)
-    except RecursionError:
-        return None
-    suspect = (
+    return (
         "NaN" in content or "Infinity" in content or "\\ud" in content
         or content.count("{") + content.count("[") > MAX_COMPONENT_STATE_DEPTH
     )
-    return None if suspect and unsendable_field(record) else record
-
-
-def _split_sendable(rows: list[sqlite3.Row]) -> tuple[list[dict[str, Any]], list[str]]:
-    """The records of ``rows`` (``id``, ``content``), and the ids of those
-    that no JSON response could carry."""
-    records: list[dict[str, Any]] = []
-    unsendable: list[str] = []
-    for row in rows:
-        record = _sendable_record(row["content"])
-        if record is None:
-            unsendable.append(row["id"])
-        else:
-            records.append(record)
-    return records, unsendable
 
 
 def _warn_unsendable(kind: str, ids: list[str]) -> None:

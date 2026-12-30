@@ -214,16 +214,21 @@ class TestRecordIntake:
             "error": "change_invalid", "envelope_version": None,
             "detail": {"field": "details", "message": why}})
 
-    async def test_an_envelope_source_that_is_not_unicode_is_still_counted(self, client):
-        """The source is not stored in the record, only counted for a body
-        common's from_dict refuses. A bad one must not cost the write."""
-        inner = json.dumps({"id": "v1", "type": "triage", "created_at": T0.isoformat()})
-        resp = await _send(client, "POST", "/verdicts", (
-            r'{"specversion": "1.0", "type": "t", "source": "bench\ud800", "id": "e1", '
-            f'"data": {inner}}}'))
-        assert resp.status_code == 201
-        counted = (await client.get("/verdicts/-/noncanonical")).json()["producers"]
-        assert [(p["producer"], p["count"]) for p in counted] == [("bench?", 1)]
+    @pytest.mark.parametrize("path", ["/verdicts", "/assessments", "/changes"])
+    @pytest.mark.parametrize("attr", ["specversion", "source", "ext"])
+    @pytest.mark.parametrize("value", UNSENDABLE)
+    async def test_an_envelope_attribute_is_envelope_invalid(
+            self, client, store, path, attr, value):
+        """CloudEvents v1.0.2 "Type System" has no such attribute value: a
+        String excludes unpaired surrogates, and there is no float or array."""
+        envelope = {"specversion": "1.0", "type": "t", "source": "s", "id": "e1",
+                    "data": {**_verdict("r1"), **_snapshot("r1")}}
+        resp = await _send(client, "POST", path, _with(envelope, attr, value))
+        body = resp.json()
+        assert (resp.status_code, body["error"], body["envelope_version"]) == (
+            400, "envelope_invalid", None)
+        assert body["detail"].startswith(attr)
+        assert store.last_seq() == 0
 
 
 class TestCaseIntake:
@@ -471,6 +476,47 @@ class TestStoredRowsInLists:
                 if e["event"] == "core_store_error"] == [("get_verdict", "RecursionError")]
 
 
+    @pytest.mark.parametrize("bad", STORED)
+    async def test_an_outcome_that_replaces_a_bad_one_brings_it_back(self, client, store, bad):
+        """What a read returns is judged, not the stored outcome it replaces."""
+        verdict = _verdict("v1", at=_at(1))
+        verdict["outcome"]["resolution"] = bad
+        store.put_verdict(verdict)
+        assert (await client.get("/verdicts")).json() == []
+        assert (await client.post("/verdicts/v1/outcome", json={})).status_code == 201
+        rows = {r["id"]: r for r in (await client.get("/verdicts")).json()}
+        assert set(rows) == {"v1", "out-v1"}
+        assert rows["v1"] == (await client.get("/verdicts/v1")).json()
+        feed = (await client.get("/events?include=record")).json()["events"]
+        assert [r["record"]["id"] for r in feed] == ["v1", "out-v1"]
+
+    @pytest.mark.parametrize("bad", STORED)
+    async def test_an_override_does_not_copy_a_bad_resolution(self, client, store, bad):
+        verdict = _verdict("v1", at=_at(1))
+        verdict["outcome"]["resolution"] = bad
+        store.put_verdict(verdict)
+        assert (await client.post("/verdicts/v1/override", json=OVERRIDE)).status_code == 200
+        rows = {r["id"]: r for r in (await client.get("/verdicts")).json()}
+        assert set(rows) == {"v1", "override-v1"}
+        assert (rows["v1"]["outcome"]["status"], rows["v1"]["outcome"].get("resolution")) == (
+            "overridden", None)
+
+    @pytest.mark.parametrize("field", ["service", "chain_depth"])
+    async def test_nor_does_a_child_copy_a_bad_service_or_depth(self, client, store, field):
+        store.put_verdict({**_verdict("v1"), field: float("nan")})
+        assert (await client.post("/verdicts/v1/outcome", json={})).status_code == 201
+        child = (await client.get("/verdicts/out-v1")).json()
+        assert child.get(field) == {"service": None, "chain_depth": 1}[field]
+
+    async def test_a_child_keeps_the_good_ones(self, client, store):
+        store.put_verdict({**_verdict("v1", outcome=Outcome(status="pending", resolution="r")),
+                           "chain_depth": 2})
+        assert (await client.post("/verdicts/v1/override", json=OVERRIDE)).status_code == 200
+        child = (await client.get("/verdicts/override-v1")).json()
+        assert (child["service"], child["chain_depth"], child["outcome"]["resolution"]) == (
+            "checkout", 3, "r")
+
+
 class TestStoredRowsById:
     @pytest.mark.parametrize("bad", STORED_NOT_JSON)
     async def test_a_verdict_is_core_s_own_500(self, client, store, bad):
@@ -510,6 +556,14 @@ class TestStoredRowsInTheFeed:
         assert [(e["seq"], e["kind"], e["id"]) for e in logs
                 if e["event"] == "core_feed_record_unsendable"] == [
             (1, "assessment", "a1"), (2, "verdict", "v1")]
+
+    async def test_an_id_that_is_a_number_is_found_by_its_row(self, client, store):
+        """POST /outcome keeps the id it is sent; the row's is its text."""
+        store.put_verdict(_verdict("v1"))
+        resp = await client.post("/verdicts/v1/outcome", json={"id": 7})
+        assert resp.status_code == 201
+        rows = (await client.get("/events?include=record")).json()["events"]
+        assert [(r["id"], r["record"]["id"]) for r in rows] == [("v1", "v1"), ("7", 7)]
 
     @pytest.mark.parametrize("levels", [900, 950, 990, 5000, 9000, 9990])
     async def test_whatever_depth_an_older_core_took(self, client, store, levels):

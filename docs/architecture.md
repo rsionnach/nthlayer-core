@@ -86,7 +86,8 @@ One such record used to fail every list and feed page that held it.
 
 - *At intake* every route refuses a body with one, 422 naming the field:
   `verdict_invalid`, `assessment_invalid`, `case_invalid` or `change_invalid`
-  on those four POSTs, `invalid_json` on every other route. The nesting limit
+  on those four POSTs, `invalid_json` on every other route. In a CloudEvents
+  attribute it is 400 `envelope_invalid`. The nesting limit
   is a component state's, 512 levels, the record itself being the first, so
   the Python version does not decide it. `_parse_json_body` makes the check
   unless the route opts out to answer with its own code.
@@ -95,8 +96,9 @@ One such record used to fail every list and feed page that held it.
   `/monitoring/stuck-action-requests`, one `core_records_unsendable` warning
   (`kind`, `count`, the first ten `ids`) per read. A page is filled from what
   follows them: learn and Bench read a page shorter than `limit` as the last.
-  A verdict whose outcome in effect cannot be sent is left out too, not shown
-  with another. `GET /events?include=record` keeps the row with `record` null
+  A verdict is judged as reads return it, so one whose outcome in effect cannot
+  be sent is left out too, and one whose bad outcome was replaced is not. A new
+  outcome or override child copies no such value from its verdict. `GET /events?include=record` keeps the row with `record` null
   (`core_feed_record_unsendable`). By id, core tries, and answers its own 500
   `internal_error` when it cannot.
 - *Heartbeats and change freezes* already stored that way still fail their

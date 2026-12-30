@@ -210,6 +210,15 @@ def _unwrap_envelope(body: dict) -> tuple[dict | None, JSONResponse | None]:
             },
             status_code=400,
         )
+    # Its own attributes; ``data`` is the route's to check. CloudEvents
+    # disallows unpaired surrogates in a String attribute (spec v1.0.2,
+    # "Type System"), and the rest have no such value either.
+    unsendable = unsendable_field({k: v for k, v in body.items() if k != "data"})
+    if unsendable is not None:
+        return None, JSONResponse(
+            {"error": "envelope_invalid", "detail": unsendable[1], "envelope_version": None},
+            status_code=400,
+        )
     if body.get("specversion") != "1.0":
         return None, JSONResponse(
             {
@@ -555,9 +564,6 @@ def _noncanonical(record: dict, envelope: dict | None) -> Noncanonical | None:
         body_producer = record.get("producer")
         system = body_producer.get("system") if isinstance(body_producer, dict) else None
         producer = system if isinstance(system, str) and system else UNKNOWN_PRODUCER
-    # The envelope is not checked as the record is: a source that is not
-    # valid Unicode must not cost the write.
-    producer = producer.encode("utf-8", "replace").decode("utf-8")
     return Noncanonical(producer=producer[:NONCANONICAL_FIELD_MAX],
                         reason=reason[:NONCANONICAL_FIELD_MAX])
 
@@ -673,7 +679,7 @@ def _child_of(
     The judgment is not a decision, so it states no confidence: 0.0 keeps
     the child out of any high-confidence sample.
     """
-    service = original.get("service")
+    service = _sendable_or_none(original.get("service"))
     child = Verdict(
         id=child_id,
         version=1,
@@ -684,7 +690,7 @@ def _child_of(
         outcome=outcome,
         verdict_type="outcome_resolution",
         pipeline_latency_ms=pipeline_latency_ms,
-        chain_depth=(original.get("chain_depth", 0) or 0) + 1,
+        chain_depth=(_sendable_or_none(original.get("chain_depth")) or 0) + 1,
         parent_ids=[original_id],
         service=service,
         relations=relations,
@@ -756,7 +762,14 @@ def _override_child(
 
 def _outcome_resolution(verdict: dict) -> str | None:
     outcome = verdict.get("outcome")
-    return outcome.get("resolution") if isinstance(outcome, dict) else None
+    return _sendable_or_none(outcome.get("resolution")) if isinstance(outcome, dict) else None
+
+
+def _sendable_or_none(value):
+    """``value`` copied from a stored verdict into a new child, or None when
+    no response could carry it: a verdict an older core stored must not make
+    its child unreadable too [opensrm-68mwp]."""
+    return None if unsendable_field({"value": value}) else value
 
 
 async def post_verdict_outcome(request: Request) -> JSONResponse:
