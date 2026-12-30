@@ -3,6 +3,9 @@
 A tag or a branch can be moved to other code, and some of these jobs publish to
 PyPI or are given the release App's key. So an action from outside GitHub is
 pinned to a commit, and the commit is only changed by a merge someone made.
+
+No test here can tell that a commit is the version its comment names: whoever
+merges a new pin checks it (`gh api repos/<owner>/<repo>/commits/<tag>`).
 """
 
 from __future__ import annotations
@@ -56,11 +59,13 @@ def test_each_action_is_pinned_to_one_commit_everywhere():
 
 
 def test_no_workflow_merges_a_pull_request():
-    """An update that merges unread moves a pin as a tag would move. A new job
-    that could merge another way is caught by the list of privileged jobs."""
+    """An update that merges unread moves a pin as a tag would move. This reads
+    the text; a new job or step that merges some other way is caught by the
+    list of privileged jobs below."""
+    merges = re.compile(r"\bgh\b.*\bpr\b.*\bmerge\b|pulls/\S+/merge|pulls\.merge"
+                        r"|auto-?merge|mergePullRequest", re.IGNORECASE)
     for name, text in _workflows().items():
-        assert not re.search(r"pr\s+merge|pulls/\S+/merge|auto-?merge|mergePullRequest",
-                             text, re.IGNORECASE), name
+        assert not merges.search(text), name
 
 
 def _is_privileged(workflow: dict, job: dict) -> bool:
@@ -72,18 +77,36 @@ def _is_privileged(workflow: dict, job: dict) -> bool:
             or re.search(r"\bsecrets\b", f"{job} {workflow.get('env')}") is not None)
 
 
-def test_the_privileged_jobs_are_these_and_keep_no_uv_cache():
-    """setup-uv caches by default on GitHub's runners, and other jobs write it."""
-    uv_inputs = {}
+def test_the_privileged_jobs_and_their_steps_are_these():
+    """A new job, or a new step in one of these, is added here on purpose: it
+    could merge, publish, or restore a cache that other jobs write."""
+    steps = {}
     for name, text in _workflows().items():
         workflow = yaml.safe_load(text)
         for job_id, job in workflow["jobs"].items():
             if _is_privileged(workflow, job):
-                uv_inputs[name, job_id] = [
-                    step.get("with") for step in job.get("steps", [])
-                    if step.get("uses", "").startswith("astral-sh/setup-uv@")]
-    assert uv_inputs == {
-        ("release-please.yml", "release-please"): [],
-        ("release.yml", "publish"): [{"enable-cache": False}],
-        ("lock-refresh.yml", "refresh"): [{"enable-cache": False}],
+                steps[name, job_id] = [
+                    step["uses"].partition("@")[0] if "uses" in step else step["name"]
+                    for step in job.get("steps", [])]
+    assert steps == {
+        ("release-please.yml", "release-please"): [
+            "actions/create-github-app-token", "googleapis/release-please-action",
+            "Release summary"],
+        ("release.yml", "publish"): [
+            "actions/checkout", "astral-sh/setup-uv", "Set up Python", "Build package",
+            "Verify package", "Smoke test in clean Docker container",
+            "pypa/gh-action-pypi-publish"],
+        ("lock-refresh.yml", "refresh"): [
+            "actions/checkout", "Read the nthlayer-common floor", "actions/checkout",
+            "astral-sh/setup-uv", "Upgrade the lock", "actions/create-github-app-token",
+            "Propose it"],
     }
+
+
+def test_the_privileged_jobs_keep_no_uv_cache():
+    """setup-uv caches by default on GitHub's runners, and other jobs write it."""
+    for name in ("release.yml", "lock-refresh.yml"):
+        (job,) = yaml.safe_load(_workflows()[name])["jobs"].values()
+        (uv,) = [step for step in job["steps"]
+                 if step.get("uses", "").startswith("astral-sh/setup-uv@")]
+        assert uv["with"] == {"enable-cache": False}, name

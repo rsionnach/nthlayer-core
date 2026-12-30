@@ -103,6 +103,6 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
 - **GitHub Actions:** an action from outside GitHub is pinned to a commit,
   with its version in a comment; GitHub's own `actions/*` stay on a major
   tag. Dependabot (`.github/dependabot.yml`) proposes updates on Mondays,
-  and nothing merges them by itself: read the action's changes first
-  [opensrm-sut3q]. `dependabot.yml` has no Python entry: Dependabot cannot
+  and nothing merges them by itself: read the action's changes, and check
+  the commit against its tag, first [opensrm-sut3q]. `dependabot.yml` has no Python entry: Dependabot cannot
   read a path source outside this repo [opensrm-qr1w].

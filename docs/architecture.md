@@ -566,8 +566,8 @@ Core-specific methods (not on the VerdictStore ABC):
   the lint rules are named.
 - `test_workflow_actions.py` (opensrm-sut3q) — every action from outside
   GitHub is pinned to a commit with its version beside it, nothing merges a
-  pull request by itself, and the jobs that can write or read a secret are a
-  known list and use no uv cache.
+  pull request by itself, and the jobs that can write or read a secret, with
+  their steps, are a known list and use no uv cache.
 - `test_dependency_declarations.py` (opensrm-p3bm) — reads
   `pyproject.toml`. Discovers ecosystem siblings by name rather than from a
   hand-kept list, and asserts: no duplicate declarations, the range admits
