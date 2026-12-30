@@ -2,7 +2,6 @@
 
 import copy
 import time
-import warnings
 
 import pytest
 import structlog
@@ -10,8 +9,13 @@ import yaml
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
 from nthlayer_common.manifest import ManifestLoadError, load_manifest
+from nthlayer_common.manifest.models import Dependency, DependencySLO, SourceFormat
 
-from nthlayer_core.catalogue import ManifestCatalogue
+from nthlayer_core.catalogue import (
+    ManifestCatalogue,
+    _dependency_to_dict,
+    _dependency_type,
+)
 from nthlayer_core.openapi_spec import OPENAPI
 from nthlayer_core.server import app, set_catalogue, set_store
 from nthlayer_core.store import Store
@@ -948,8 +952,13 @@ class TestDependencyGuarantees:
         # (asserted in _dependencies) and keep the availability it set.
         dep = {"service": _FULL_EXAMPLE_DEPENDENCY["service"],
                "expected_availability": 0.995, "expected_latency_p99": latency}
-        (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
+        with structlog.testing.capture_logs() as logs:
+            (got,) = await _dependencies(client, catalogue, specs_dir, [dep])
         assert got["slo"] == {"availability": 0.995}
+        # Once per serialisation, at load and per listing, hence a set.
+        assert {(e["service"], e["dependency"], e["key"], e["value_type"], e["source_format"])
+                for e in logs if e["event"] == "dependency_guarantee_dropped"} == {
+            ("checkout-v2", got["name"], "latency_p99", type(latency).__name__, "opensrm_v2")}
 
     async def test_only_a_wrong_typed_latency_serves_no_slo(
         self, client, catalogue, specs_dir
@@ -1004,43 +1013,6 @@ class TestLegacyDependencyGuarantees:
         dep = await self._served(client, catalogue, specs_dir, {"availability": percent})
         assert dep["slo"]["availability"] == pytest.approx(ratio)
 
-    @pytest.mark.parametrize("availability", [
-        pytest.param(float("nan"), id="nan"),
-        pytest.param(float("inf"), id="inf"),
-        pytest.param(-0.5, id="negative"),
-        pytest.param(100.5, id="over-100-percent"),
-        pytest.param(True, id="boolean"),
-        pytest.param("99.9", id="string"),
-    ])
-    async def test_a_non_ratio_availability_does_not_break_the_listing(
-        self, client, catalogue, specs_dir, availability
-    ):
-        dep = await self._served(client, catalogue, specs_dir, {"availability": availability})
-        assert "slo" not in dep
-
-    async def test_an_int_too_large_for_a_float_is_dropped(
-        self, client, catalogue, specs_dir
-    ):
-        # common's _legacy_dependency_slo reads availability unchecked, and
-        # YAML loads a 401-digit literal as an int, which no float can hold:
-        # dividing it by 100 raises OverflowError, and so does math.isfinite.
-        # Unguarded, it escaped the catalogue's load (whose pre-serialisation
-        # catches only the load errors it names) as well as the listing. It
-        # is dropped and logged like any other value out of range, and the
-        # listing and the dependency's other guarantee are still served
-        # [opensrm-sgyg]. (common's v2 parser refuses such an
-        # expected_availability at load, in v6.3.0 and later, so only the
-        # legacy format reaches core with one.) Logged once per
-        # serialisation, at load and per listing, hence a set.
-        with structlog.testing.capture_logs() as logs:
-            dep = await self._served(client, catalogue, specs_dir,
-                                     {"availability": 10**400, "latency_p99": "200ms"})
-        assert dep["slo"] == {"latency_p99": "200ms"}
-        dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
-        assert dropped
-        assert {(e["dependency"], e["key"], e["value_type"]) for e in dropped} == {
-            ("ledger", "availability", "int")}
-
     async def test_a_ratio_looking_value_is_still_a_percentage(
         self, client, catalogue, specs_dir
     ):
@@ -1048,18 +1020,61 @@ class TestLegacyDependencyGuarantees:
         dep = await self._served(client, catalogue, specs_dir, {"availability": 0.999})
         assert dep["slo"]["availability"] == pytest.approx(0.00999)
 
-    async def test_a_dropped_value_is_logged_with_its_manifest(
-        self, client, catalogue, specs_dir
-    ):
-        # 150 percent is out of range once converted; the warning reports the
-        # converted value's type (150 / 100 is a float) and the source format.
+
+class TestGuaranteeGuard:
+    """An availability that is not a ratio is dropped from the dependency and
+    logged. Built from common's models, not a manifest: common's v2 parser
+    refuses these at load, and so does its legacy parser after 6.3.0, core's
+    floor. The srm/v1 parser lets them through."""
+
+    @staticmethod
+    def _served(availability, source_format):
+        dependency = Dependency(name="ledger", type="api", slo=DependencySLO(
+            availability=availability, latency_p99="200ms"))
         with structlog.testing.capture_logs() as logs:
-            await self._served(client, catalogue, specs_dir, {"availability": 150})
-        dropped = [e for e in logs if e["event"] == "dependency_guarantee_dropped"]
-        assert dropped
-        assert {(e["service"], e["dependency"], e["key"], e["value_type"],
-                 e["source_format"]) for e in dropped} == {
-            ("legacy-pay", "ledger", "availability", "float", "legacy")}
+            served = _dependency_to_dict(dependency, "pay", source_format)
+        return served["slo"], [
+            (e["event"], e["service"], e["dependency"], e["key"], e["value_type"],
+             e["source_format"]) for e in logs]
+
+    # A legacy availability is a percentage, logged as the ratio it became, or
+    # with its own type where it cannot be converted.
+    @pytest.mark.parametrize("percentage, logged_type", [
+        pytest.param(float("nan"), "float", id="nan"),
+        pytest.param(float("inf"), "float", id="inf"),
+        pytest.param(-0.5, "float", id="negative"),
+        pytest.param(100.5, "float", id="over-100"),
+        pytest.param(150, "float", id="int-over-100"),
+        pytest.param(True, "bool", id="boolean"),
+        pytest.param("99.9", "str", id="string"),
+        # Too large for a float: dividing it raises [opensrm-sgyg].
+        pytest.param(10**400, "int", id="huge-int"),
+    ])
+    def test_a_legacy_percentage_out_of_range_is_dropped(self, percentage, logged_type):
+        assert self._served(percentage, SourceFormat.LEGACY) == ({"latency_p99": "200ms"}, [
+            ("dependency_guarantee_dropped", "pay", "ledger", "availability", logged_type,
+             "legacy")])
+
+    @pytest.mark.parametrize("ratio, logged_type", [
+        pytest.param(float("nan"), "float", id="nan"),
+        pytest.param(-0.5, "float", id="negative"),
+        pytest.param(1.005, "float", id="over-one"),
+        pytest.param(2, "int", id="int-over-one"),
+        pytest.param(-1, "int", id="int-negative"),
+        pytest.param(True, "bool", id="boolean"),
+        pytest.param("0.999", "str", id="string"),
+        # Too large for a float: math.isfinite would raise [opensrm-sgyg].
+        pytest.param(10**400, "int", id="huge-int"),
+    ])
+    def test_a_v2_ratio_out_of_range_is_dropped(self, ratio, logged_type):
+        assert self._served(ratio, SourceFormat.OPENSRM_V2) == ({"latency_p99": "200ms"}, [
+            ("dependency_guarantee_dropped", "pay", "ledger", "availability", logged_type,
+             "opensrm_v2")])
+
+    @pytest.mark.parametrize("ratio", [0, 1, 0.0, 0.9995, 1.0])
+    def test_a_v2_ratio_is_served_as_it_is(self, ratio):
+        assert self._served(ratio, SourceFormat.OPENSRM_V2) == (
+            {"availability": ratio, "latency_p99": "200ms"}, [])
 
 
 # v2 dependencies name their kind by the entity ref (opensrm spec/v2/AUTHORING.md
@@ -1076,13 +1091,12 @@ class TestDependencyKind:
         (dep,) = await _dependencies(client, catalogue, specs_dir, [{"service": ref}])
         assert dep["type"] == served
 
-    async def test_a_declared_type_is_still_served(self, client, catalogue, specs_dir):
-        # Deprecated in v2 (fyo4.1) but still read by common's parser.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            (dep,) = await _dependencies(client, catalogue, specs_dir, [
-                {"service": "resource:default/payments-db", "type": "database"}])
-        assert dep["type"] == "database"
+    def test_a_type_that_is_set_wins_over_the_ref(self):
+        """Called directly: v2 has no such key, and a common newer than core's
+        floor refuses a manifest that has one."""
+        assert _dependency_type(Dependency(
+            name="payments-db", type="database",
+            service_ref="resource:default/payments-db")) == "database"
 
     async def test_a_legacy_database_keeps_its_type(self, client, catalogue, specs_dir):
         # A legacy databases entry, shaped as nthlayer-common v6.3.0's

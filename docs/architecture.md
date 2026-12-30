@@ -557,8 +557,13 @@ Core-specific methods (not on the VerdictStore ABC):
   shapes (extras, markers, clause order), its refusals (no floor, two, `>`,
   `==`, `~=`, a pre-release, and any range `packaging` says excludes its own
   floor), and the workflows: both `ci.yml` jobs check
-  common out at the floor step's tag, and the canary runs only on schedule and
-  dispatch, against `main`, deselecting only the floor-equality guard.
+  common out at the floor step's tag, and the canary, daily or by hand, is
+  CI's test job with common at `main`, deselecting only the floor-equality
+  guard [opensrm-eni5].
+- `test_propose_lock.py` (opensrm-fmyz4) — `scripts/propose_lock.py` against
+  local git remotes and a stand-in `gh`: what it proposes, when it does
+  nothing, and when it refuses. Also the `lock-refresh.yml` steps, and that
+  the lint rules are named.
 - `test_dependency_declarations.py` (opensrm-p3bm) — reads
   `pyproject.toml`. Discovers ecosystem siblings by name rather than from a
   hand-kept list, and asserts: no duplicate declarations, the range admits

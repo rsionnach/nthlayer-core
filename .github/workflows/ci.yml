@@ -115,10 +115,9 @@ jobs:
         working-directory: nthlayer-core
         run: uv sync --extra dev
 
-      # No --ignore E501: core's pyproject.toml has no [tool.ruff] section
-      # and inherits defaults that do not enable E501. Sibling
-      # nthlayer-common passes --ignore E501 against its own config; the
-      # invocation diverges deliberately, not by oversight.
+      # No --ignore E501: the rules core's pyproject.toml names do not include
+      # E501. Sibling nthlayer-common passes --ignore E501 against its own
+      # config; the invocation diverges deliberately, not by oversight.
       - name: Run linting
         working-directory: nthlayer-core
         run: uv run ruff check src/ tests/
