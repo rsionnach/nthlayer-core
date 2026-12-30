@@ -56,20 +56,23 @@ def test_each_action_is_pinned_to_one_commit_everywhere():
 
 
 def test_no_workflow_merges_a_pull_request():
-    """An update that merges unread moves a pin as a tag would move."""
+    """An update that merges unread moves a pin as a tag would move. A new job
+    that could merge another way is caught by the list of privileged jobs."""
     for name, text in _workflows().items():
-        assert not re.search(r"pr\s+merge|automerge|auto-merge|enablePullRequestAutoMerge",
+        assert not re.search(r"pr\s+merge|pulls/\S+/merge|auto-?merge|mergePullRequest",
                              text, re.IGNORECASE), name
 
 
 def _is_privileged(workflow: dict, job: dict) -> bool:
-    """It can read a secret, or ask for the identity PyPI trusts."""
-    permissions = job.get("permissions", workflow.get("permissions", {}))
-    return ("secrets." in str(job) + str(workflow.get("env"))
-            or permissions == "write-all" or "id-token" in permissions)
+    """It can write to the repo, ask for the identity PyPI trusts, or read a
+    secret. With no `permissions` at all, a repo setting decides: count it."""
+    permissions = job.get("permissions", workflow.get("permissions", "write-all"))
+    granted = permissions.values() if isinstance(permissions, dict) else [permissions]
+    return (any(str(level).startswith("write") for level in granted)
+            or re.search(r"\bsecrets\b", f"{job} {workflow.get('env')}") is not None)
 
 
-def test_a_job_that_publishes_or_holds_a_secret_keeps_no_uv_cache():
+def test_the_privileged_jobs_are_these_and_keep_no_uv_cache():
     """setup-uv caches by default on GitHub's runners, and other jobs write it."""
     uv_inputs = {}
     for name, text in _workflows().items():
@@ -77,7 +80,7 @@ def test_a_job_that_publishes_or_holds_a_secret_keeps_no_uv_cache():
         for job_id, job in workflow["jobs"].items():
             if _is_privileged(workflow, job):
                 uv_inputs[name, job_id] = [
-                    step.get("with") for step in job["steps"]
+                    step.get("with") for step in job.get("steps", [])
                     if step.get("uses", "").startswith("astral-sh/setup-uv@")]
     assert uv_inputs == {
         ("release-please.yml", "release-please"): [],
