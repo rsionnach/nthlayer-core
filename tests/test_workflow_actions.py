@@ -24,12 +24,6 @@ def _workflows() -> dict[str, str]:
     return {path.name: path.read_text(encoding="utf-8") for path in files}
 
 
-def _jobs() -> list[tuple[str, dict, dict]]:
-    """(file, workflow, job) for every job."""
-    return [(name, workflow, job) for name, text in _workflows().items()
-            for workflow in [yaml.safe_load(text)] for job in workflow["jobs"].values()]
-
-
 def _uses_lines(text: str) -> list[str]:
     """Each `uses:` value as written, its comment included, which YAML drops."""
     return [line.split("uses:", 1)[1].strip() for line in text.splitlines()
@@ -68,16 +62,25 @@ def test_no_workflow_merges_a_pull_request():
                              text, re.IGNORECASE), name
 
 
+def _is_privileged(workflow: dict, job: dict) -> bool:
+    """It can read a secret, or ask for the identity PyPI trusts."""
+    permissions = job.get("permissions", workflow.get("permissions", {}))
+    return ("secrets." in str(job) + str(workflow.get("env"))
+            or permissions == "write-all" or "id-token" in permissions)
+
+
 def test_a_job_that_publishes_or_holds_a_secret_keeps_no_uv_cache():
     """setup-uv caches by default on GitHub's runners, and other jobs write it."""
-    privileged = {}
-    for name, workflow, job in _jobs():
-        permissions = job.get("permissions", workflow.get("permissions", {}))
-        if "secrets." in str(job) or "id-token" in permissions:
-            privileged[name] = [step.get("with") for step in job["steps"]
-                                if step.get("uses", "").startswith("astral-sh/setup-uv@")]
-    assert privileged == {
-        "release-please.yml": [],
-        "release.yml": [{"enable-cache": False}],
-        "lock-refresh.yml": [{"enable-cache": False}],
+    uv_inputs = {}
+    for name, text in _workflows().items():
+        workflow = yaml.safe_load(text)
+        for job_id, job in workflow["jobs"].items():
+            if _is_privileged(workflow, job):
+                uv_inputs[name, job_id] = [
+                    step.get("with") for step in job["steps"]
+                    if step.get("uses", "").startswith("astral-sh/setup-uv@")]
+    assert uv_inputs == {
+        ("release-please.yml", "release-please"): [],
+        ("release.yml", "publish"): [{"enable-cache": False}],
+        ("lock-refresh.yml", "refresh"): [{"enable-cache": False}],
     }
