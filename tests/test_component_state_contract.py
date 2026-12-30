@@ -206,6 +206,17 @@ class TestRefused:
         assert error["error"] == "reserved_key"
         assert error["detail"]["key"] == "component"
 
+    async def test_its_own_checks_answer_not_the_one_every_body_gets(self, client):
+        """The store refuses NaN itself, after the reserved key, so the
+        generic check of a body stands aside on this route."""
+        headers = {"content-type": "application/json"}
+        error = await self._refused(
+            client, content=b'{"component": 1, "a": NaN}', headers=headers)
+        assert error["error"] == "reserved_key"
+        error = await self._refused(client, content=b'{"a": NaN}', headers=headers)
+        assert (error["error"], list(error["detail"])) == ("invalid_json", ["message"])
+        assert error["detail"]["message"].startswith("component state is not expressible")
+
     async def test_component_as_a_nested_key_is_fine(self, client):
         body = {"incidents": [{"component": "respond"}], "meta": {"component": 1}}
         assert (await client.put("/component-state/mod", json=body)).status_code == 200

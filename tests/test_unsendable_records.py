@@ -14,10 +14,12 @@ allow_nan=False).encode("utf-8")``, so it raises for:
 - nesting past the interpreter's recursion limit, which differs between Python
   versions, so core sets its own: 512, as for a component state.
 
-``TestTheseBodiesAreUnsendable`` holds each fixture to that. Bodies are sent as
-raw text because httpx will not encode them. Rows an older core stored are
-written with ``Store.put_verdict`` and ``put_assessment``, which core 5.7.0's
-routes called with the parsed body unchecked.
+``TestTheseBodiesAreUnsendable`` holds the first two kinds to that; the
+too-deep cases rest on core's own 512. Bodies are sent as raw text because httpx
+will not encode them. Rows an older core stored are written with
+``Store.put_verdict`` and ``put_assessment``, which insert the row that core
+5.7.0's routes did (``put_verdict_once``, ``put_assessment_once``) from a parsed
+body they had not checked.
 """
 from __future__ import annotations
 
@@ -462,13 +464,15 @@ class TestStoredRowsInLists:
         assert rows["v2"]["outcome"]["status"] == "confirmed"
 
     async def test_a_child_too_deep_to_read_at_all(self, client, store):
+        """9990 levels, about the deepest a core on Python 3.12 took
+        (opensrm-hcmaa); one on 3.11 cannot parse it."""
         store.put_verdict(_verdict("v1", at=_at(1)))
         store.put_verdict(_verdict("v2", at=_at(2)))
         store.put_verdict(_verdict("out-v1", at=_at(3), relations=[
             Relation(kind="outcome_of", id="v1", target_kind="verdict")]))
         with store.write_transaction() as conn:
             conn.execute("UPDATE verdicts SET content = ? WHERE id = 'out-v1'",
-                         (_with(_verdict("out-v1"), "x", _arrays(200_000)),))
+                         (_with(_verdict("out-v1"), "x", _arrays(9990)),))
         with capture_logs() as logs:
             store.query_verdicts()
         ((kind, ids),) = _unsendable_logs(logs)
@@ -510,8 +514,9 @@ class TestStoredRowsInLists:
     async def test_nor_does_a_child_copy_a_bad_service_or_depth(self, client, store, field):
         store.put_verdict({**_verdict("v1"), field: float("nan")})
         assert (await client.post("/verdicts/v1/outcome", json={})).status_code == 201
-        child = (await client.get("/verdicts/out-v1")).json()
-        assert child.get(field) == {"service": None, "chain_depth": 1}[field]
+        resp = await client.get("/verdicts/out-v1")
+        assert resp.status_code == 200
+        assert resp.json().get(field) == {"service": None, "chain_depth": 1}[field]
 
     @pytest.mark.parametrize(("levels", "kept"), [(256, True), (257, False), (500, False)])
     async def test_an_override_copies_a_resolution_up_to_256_levels(
@@ -621,15 +626,19 @@ class TestStoredRowsInTheFeed:
         rows = (await client.get("/events?include=record")).json()["events"]
         assert [(r["id"], r["record"]["id"]) for r in rows] == [("v1", "v1"), ("7", 7)]
 
-    @pytest.mark.parametrize("levels", [900, 950, 990, 5000, 9000, 9990])
-    async def test_whatever_depth_an_older_core_took(self, client, store, levels):
-        """Written as text: on Python 3.11 json.dumps cannot write the deepest,
-        and a core on 3.12 could have (opensrm-hcmaa: about 9990)."""
+    async def test_whatever_depth_an_older_core_took(self, client, store):
+        """Every level from 900 to 1000, because on Python 3.11 only a few just
+        under the recursion limit decode and then fail to encode, and which
+        depends on the depth of the call. Written as text: 3.11 cannot write
+        the deepest, and a core on 3.12 could have (opensrm-hcmaa: about 9990)."""
         store.put_assessment(_snapshot("a1"))
         store.put_assessment(_snapshot("a2"))
-        with store.write_transaction() as conn:
-            conn.execute("UPDATE assessments SET content = ? WHERE id = 'a1'",
-                         (_with(_snapshot("a1"), "data", _arrays(levels)),))
-        resp = await client.get("/events?include=record")
-        assert [r["record"] and r["record"]["id"] for r in resp.json()["events"]] == [None, "a2"]
-        assert [r["id"] for r in (await client.get("/assessments")).json()] == ["a2"]
+        for levels in (*range(900, 1001), 5000, 9000, 9990):
+            with store.write_transaction() as conn:
+                conn.execute("UPDATE assessments SET content = ? WHERE id = 'a1'",
+                             (_with(_snapshot("a1"), "data", _arrays(levels)),))
+            feed = await client.get("/events?include=record")
+            page = await client.get("/assessments")
+            assert (levels, feed.status_code, page.status_code) == (levels, 200, 200)
+            assert (levels, [r["record"] and r["record"]["id"] for r in feed.json()["events"]],
+                    [r["id"] for r in page.json()]) == (levels, [None, "a2"], ["a2"])
