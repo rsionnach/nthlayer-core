@@ -389,6 +389,23 @@ class TestCases:
         assert state is None or {c["state"] for c in found} <= {state}
         assert found == [store.get_case(c["id"]) for c in found]
 
+    @pytest.mark.parametrize(("stored", "expires"), [
+        ("resolved", "2020-01-01T00:00:00.000000+00:00"), ("leased", None)])
+    def test_only_a_lease_with_an_expiry_can_lapse(self, store, stored, expires):
+        """No write here leaves such a row; the schema allows it."""
+        store.put_case(self._make_case(id="odd"))
+        with store.write_transaction() as conn:
+            conn.execute("UPDATE cases SET state = ?, lease_expires_at = ?", (stored, expires))
+        assert store.get_case("odd")["state"] == stored
+        assert [c["id"] for c in store.query_cases(state=stored)] == ["odd"]
+        assert store.query_cases(state="pending") == []
+
+    def test_a_lapsed_lease_leaves_nothing_of_itself(self, store):
+        self._one_case_per_state(store)
+        case = store.get_case("lapsed")
+        assert [case[k] for k in ("lease_holder", "lease_expires_at", "lease_recorded_by")] == [
+            None, None, None]
+
     @pytest.mark.parametrize("state", ["pending", "leased"])
     def test_the_other_filters_still_narrow_it(self, store, state):
         self._one_case_per_state(store)
