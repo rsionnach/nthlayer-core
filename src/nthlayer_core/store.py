@@ -784,11 +784,15 @@ class Store(VerdictStore):
         sqlite_sequence exists once any AUTOINCREMENT table does; core's
         suppressions table has always been one, so every store core wrote
         has it. The guard is for a database that has none, read before the
-        events table exists (the migrating transaction's own commit)."""
+        events table exists (the migrating transaction's own commit). Any
+        other error ("database is locked", an I/O error) is raised: a
+        follower reads 0 as a store that was replaced [opensrm-ja4ai]."""
         try:
             row = conn.execute(
                 "SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
+            if "no such table" not in str(error):
+                raise
             return 0
         return 0 if row is None else row[0]
 
