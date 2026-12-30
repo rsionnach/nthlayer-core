@@ -230,19 +230,24 @@ def test_ci_checks_out_common_at_the_floor_tag(job_name):
 
 
 def test_canary_tests_common_main_and_never_gates_a_pr():
-    canary = _workflow(CANARY)
+    """CI's test job with common at main, and nothing else changed: a -k, an
+    env, a shell or a continue-on-error that CI does not have would leave the
+    canary green on less than the suite [opensrm-eni5]."""
+    canary, ci = _workflow(CANARY), _workflow(CI)
+    assert canary.keys() == {"name", "on", "permissions", "jobs"}
     assert set(canary["on"]) == {"schedule", "workflow_dispatch"}
-    (job,) = canary["jobs"].values()
-    ((_, checkout),) = _common_checkouts(job)
-    assert checkout["with"]["ref"] == "main"
-    # The whole command: a -k, an --ignore, a narrower path or an "|| true"
-    # would leave the canary green on less than the suite [opensrm-eni5].
+    (job,), ci_job = canary["jobs"].values(), ci["jobs"]["test"]
+    assert {k: v for k, v in job.items() if k != "steps"} == {
+        k: v for k, v in ci_job.items() if k != "steps"}
+    core, common, uv, python, install, suite = job["steps"]
+    ci_core, _, ci_common, ci_uv, ci_python, ci_install, ci_suite = ci_job["steps"]
+    assert (core, install) == (ci_core, ci_install)
+    assert python["run"] == ci_python["run"] and python.keys() == ci_python.keys()
+    assert common["with"] == ci_common["with"] | {"ref": "main"}
+    assert common.keys() == ci_common.keys()
+    assert uv == {k: v for k, v in ci_uv.items() if k != "with"}
+    assert suite.keys() == ci_suite.keys()
+    assert suite["working-directory"] == ci_suite["working-directory"]
     guard = "tests/test_dependency_declarations.py::test_declared_floor_is_the_version_under_test"
-    (suite,) = [step for step in job["steps"] if "pytest" in step.get("run", "")]
     assert shlex.split(suite["run"]) == [
         "uv", "run", "pytest", "tests/", "--tb=short", "--deselect", guard]
-    # In core, not the sibling, and with no PYTEST_ADDOPTS from any level.
-    assert suite["working-directory"] == job["steps"][0]["with"]["path"] == "nthlayer-core"
-    assert "env" not in canary and "defaults" not in canary
-    for part in (job, *job["steps"]):
-        assert not {"continue-on-error", "if", "env", "defaults"} & part.keys()

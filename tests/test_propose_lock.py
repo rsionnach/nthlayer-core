@@ -448,10 +448,10 @@ def test_the_refresh_is_set_up_as_ci_is():
         "ref": "main", "fetch-depth": 0, "persist-credentials": False}}
     assert common == ci_common | {"with": ci_common["with"] | {"persist-credentials": False}}
     assert floor == ci_floor
-    # Without CI's cache: a job that is given a token starts from nothing kept.
-    assert "with" in ci_uv
-    assert uv.keys() == ci_uv.keys() - {"with"}
     assert uv["uses"].partition("@")[0] == ci_uv["uses"].partition("@")[0]
+    # Off by name: setup-uv caches by default on GitHub's runners, and a job
+    # that is given a token must not resolve from what other jobs wrote.
+    assert uv == {"name": ci_uv["name"], "uses": uv["uses"], "with": {"enable-cache": False}}
 
 
 def test_an_action_from_outside_github_is_pinned_to_a_commit():
