@@ -299,7 +299,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` (malformed body / non-object) or ``verdict_invalid`` (inner record missing required fields: id, type, created_at, each absent, null, not a string or blank [opensrm-22dt, opensrm-h45f]; or a malformed ``relations``, reported as ``fields: [relations]`` with a ``message``; or an outcome or reversal child, reported as ``fields: [relations]`` or ``[type]``, opensrm-bjlu). The envelope path carries an ``envelope_version`` field on the error body to let callers distinguish raw vs unwrapped.",
+            "description": "``invalid_json`` (malformed body / non-object) or ``verdict_invalid`` (inner record missing required fields: id, type, created_at, each absent, null, not a string or blank [opensrm-22dt, opensrm-h45f]; or a malformed ``relations``, reported as ``fields: [relations]`` with a ``message``; or an outcome or reversal child, reported as ``fields: [relations]`` or ``[type]``, opensrm-bjlu; or a field no response could carry back, named in ``fields`` with a ``message``: it holds NaN or Infinity, text that is not valid Unicode (a lone surrogate), or objects and arrays that nest the record more than 512 levels deep, opensrm-68mwp). The envelope path carries an ``envelope_version`` field on the error body to let callers distinguish raw vs unwrapped.",
             "content": {
               "application/json": {
                 "schema": {
@@ -325,7 +325,7 @@
       },
       "get": {
         "summary": "Query verdicts",
-        "description": "Returns an array of verdict records matching the supplied filters. All filters are optional; with no filters the store returns the most recent ``limit`` verdicts (``order=asc`` returns the oldest). Time filters use ISO-8601 timestamps.",
+        "description": "Returns an array of verdict records matching the supplied filters. All filters are optional; with no filters the store returns the most recent ``limit`` verdicts (``order=asc`` returns the oldest). Time filters use ISO-8601 timestamps. A record an older core stored that no JSON response can carry, or whose outcome in effect none can, is left out, and the page is filled from the records after it (opensrm-68mwp).",
         "operationId": "getVerdicts",
         "tags": [
           "verdicts"
@@ -763,7 +763,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` \u2014 request body is not a valid JSON object; or ``outcome_not_open`` with no ``detail`` \u2014 the outcome in effect is not pending (an override or another outcome is in effect), nothing written (opensrm-c4f3).",
+            "description": "``invalid_json`` \u2014 request body is not a valid JSON object, or has a field no response could carry back (NaN, Infinity, a lone surrogate, more than 512 levels; opensrm-68mwp); or ``outcome_not_open`` with no ``detail`` \u2014 the outcome in effect is not pending (an override or another outcome is in effect), nothing written (opensrm-c4f3).",
             "content": {
               "application/json": {
                 "schema": {
@@ -933,7 +933,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` (malformed body), ``validation_error`` with a ``detail`` (override event failed construction \u2014 bad timestamp, missing required fields), or ``override_not_open`` with no ``detail`` (the body is valid but the outcome in effect is not pending; nothing written).",
+            "description": "``invalid_json`` (malformed body, or a field no response could carry back, opensrm-68mwp), ``validation_error`` with a ``detail`` (override event failed construction \u2014 bad timestamp, missing required fields), or ``override_not_open`` with no ``detail`` (the body is valid but the outcome in effect is not pending; nothing written).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1050,7 +1050,7 @@
             }
           },
           "422": {
-            "description": "``assessment_invalid``: the inner record lacks a required field (id, service, kind, created_at), or has one that is null, not a string or blank (empty or whitespace only) [opensrm-22dt, opensrm-h45f].",
+            "description": "``assessment_invalid``: the inner record lacks a required field (id, service, kind, created_at), or has one that is null, not a string or blank (empty or whitespace only) [opensrm-22dt, opensrm-h45f]; or a field holds what no response could carry back, named in ``fields`` with a ``message``: NaN or Infinity, text that is not valid Unicode (a lone surrogate), or objects and arrays that nest the record more than 512 levels deep [opensrm-68mwp].",
             "content": {
               "application/json": {
                 "schema": {
@@ -1079,7 +1079,7 @@
       },
       "get": {
         "summary": "Query assessments",
-        "description": "Returns assessments matching the optional filters. Filters compose with AND semantics; omitted filters do not constrain the result set. The response is a JSON array ordered by the store's default ordering (newest first).",
+        "description": "Returns assessments matching the optional filters. Filters compose with AND semantics; omitted filters do not constrain the result set. The response is a JSON array ordered by the store's default ordering (newest first). A record an older core stored that no JSON response can carry is left out, and the page is filled from the records after it (opensrm-68mwp).",
         "operationId": "getAssessments",
         "tags": [
           "assessments"
@@ -1309,7 +1309,7 @@
             }
           },
           "422": {
-            "description": "``missing_fields``: a required field is absent, null, not a string or blank (empty or whitespace only) [opensrm-22dt, opensrm-h45f]. ``case_invalid``: ``priority``, ``service``, ``briefing`` or ``blast_radius`` was sent and is not a string, or ``has_active_incident`` was sent and is not a boolean (``detail.fields`` names them; null counts as not sent) [opensrm-eq8w, opensrm-h45f].",
+            "description": "``missing_fields``: a required field is absent, null, not a string or blank (empty or whitespace only) [opensrm-22dt, opensrm-h45f]. ``case_invalid``: ``priority``, ``service``, ``briefing`` or ``blast_radius`` was sent and is not a string, or ``has_active_incident`` was sent and is not a boolean (``detail.fields`` names them; null counts as not sent) [opensrm-eq8w, opensrm-h45f]; or a field holds what no response could carry back (NaN, Infinity, a lone surrogate, more than 512 levels), with a ``message`` [opensrm-68mwp].",
             "content": {
               "application/json": {
                 "schema": {
@@ -4021,7 +4021,7 @@
               "object",
               "null"
             ],
-            "description": "Only with ``include=record``, and then on every row: the record as its own route returns it now, which may be later than this row. Null when it no longer exists, holds what JSON cannot carry, or is of a kind this core does not know (opensrm-ppv4y). The record's own route tells the first two apart: 404 when it is gone, 500 when it cannot be sent."
+            "description": "Only with ``include=record``, and then on every row: the record as its own route returns it now, which may be later than this row. Null when it no longer exists, holds what JSON cannot carry (or nests more than 512 levels, opensrm-hcmaa), or is of a kind this core does not know (opensrm-ppv4y). The record's own route tells the first two apart: 404 when it is gone, 500 when it cannot be sent."
           }
         }
       },

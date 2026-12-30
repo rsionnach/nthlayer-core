@@ -78,11 +78,35 @@ nthlayer-core/
 
 ## HTTP API
 
+**What no response could carry** [opensrm-68mwp]. Python's JSON parser takes
+three things that core's own responses then fail on: NaN and the infinities
+(a number past the float range, `1e999`, reads as one), text that is not valid
+Unicode (a lone surrogate), and nesting past the interpreter's recursion limit.
+One such record used to fail every list and feed page that held it.
+
+- *At intake* every route refuses a body with one, 422 naming the field:
+  `verdict_invalid`, `assessment_invalid`, `case_invalid` or `change_invalid`
+  on those four POSTs, `invalid_json` on every other route. The nesting limit
+  is a component state's, 512 levels, the record itself being the first, so
+  the Python version does not decide it. `_parse_json_body` makes the check
+  unless the route opts out to answer with its own code.
+- *Rows an older core stored* are left out of the lists of verdicts and
+  assessments, `/ancestors`, `/descendants` and
+  `/monitoring/stuck-action-requests`, one `core_records_unsendable` warning
+  (`kind`, `count`, the first ten `ids`) per read. A page is filled from what
+  follows them: learn and Bench read a page shorter than `limit` as the last.
+  A verdict whose outcome in effect cannot be sent is left out too, not shown
+  with another. `GET /events?include=record` keeps the row with `record` null
+  (`core_feed_record_unsendable`). By id, core tries, and answers its own 500
+  `internal_error` when it cannot.
+- *Heartbeats and change freezes* already stored that way still fail their
+  list: leaving an active freeze out would read as no freeze.
+
 ### Verdicts (immutable — no PUT/PATCH)
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/verdicts` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content, opensrm-rmf9) \| 400 `envelope_invalid` (malformed CE envelope, envelope_version=null) \| 422 `verdict_invalid` (id/type/created_at missing, null, not a string or blank [opensrm-22dt, opensrm-h45f]; envelope_version=null for raw, "1.0" for unwrapped envelope; also an outcome or reversal child, `fields: [relations]` or `[type]`, opensrm-bjlu) \| 409 duplicate (same id, different content). `+00:00` timezone offset in `created_after`/`created_before` URL-safe (+ decoded as space handled). |
+| `POST` | `/verdicts` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content, opensrm-rmf9) \| 400 `envelope_invalid` (malformed CE envelope, envelope_version=null) \| 422 `verdict_invalid` (id/type/created_at missing, null, not a string or blank [opensrm-22dt, opensrm-h45f]; envelope_version=null for raw, "1.0" for unwrapped envelope; also an outcome or reversal child, `fields: [relations]` or `[type]`, opensrm-bjlu; or a field no response could carry, see below) \| 409 duplicate (same id, different content). `+00:00` timezone offset in `created_after`/`created_before` URL-safe (+ decoded as space handled). |
 | `GET` | `/verdicts` | list; query params: `service`, `type`, `created_after`, `created_before`, `limit` (default 100). |
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
@@ -149,7 +173,7 @@ one: it is the VerdictStore round-trip of what was written.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/assessments` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content) \| 422 assessment_invalid (required: id, service, kind, created_at, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) \| 409 duplicate (different content). |
+| `POST` | `/assessments` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content) \| 422 assessment_invalid (required: id, service, kind, created_at, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]; or a field no response could carry, see below) \| 409 duplicate (different content). |
 | `GET` | `/assessments` | list; query params: `service`, `kind`, `limit` (default 100). |
 | `GET` | `/assessments/{assessment_id}` | the stored assessment \| 404 `not_found` [opensrm-ppv4y]. |
 
@@ -160,7 +184,7 @@ Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/changes` | Envelope or raw. 201 `{id}` new \| 200 `{id, duplicate: true}` same id, identical content (received_at aside) \| 409 `change_conflict` `{id}` \| 422 `change_invalid` `{field, message}` (including text that is not valid Unicode, e.g. a lone surrogate) \| 422 `invalid_json` \| 400 `envelope_invalid`. |
+| `POST` | `/changes` | Envelope or raw. 201 `{id}` new \| 200 `{id, duplicate: true}` same id, identical content (received_at aside) \| 409 `change_conflict` `{id}` \| 422 `change_invalid` `{field, message}` (including a field no response could carry, see below) \| 422 `invalid_json` \| 400 `envelope_invalid`. |
 | `GET` | `/changes` | `{changes, truncated, next_offset}`. Required: `service` (repeatable), `occurred_after`, `occurred_before` (ISO 8601 with timezone, inclusive); optional `environment`, `limit` (default 100, at least 1, capped at 1000; `truncated` is against the capped limit), `offset`. Newest first, ties by id; a change stored mid-paging can repeat a row on the next page (never skip one), so dedupe by `id`. Each change's `service` is returned as posted (possibly a ref form): normalize before comparing. Empty `environment` is refused. 422 `change_query_invalid` `{param, message}`; 422 `invalid_parameter` for a bad `limit`/`offset`. |
 
 ### Change feed [opensrm-8fn6]
@@ -173,7 +197,7 @@ route, or ask for it with `include=record`.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next, last_seq}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `include=record` (each row gains `record`, what the record's own route returns now, or null when it is gone, holds what JSON cannot carry or is of a kind this core does not know; an older core ignores the parameter, so its rows have no `record` key) [opensrm-ppv4y], `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`; `last_seq` = the newest seq of any kind (0 when empty): an `after` above it is a cursor ahead of the feed (a restored store), answered at once without waiting [opensrm-s11x]. 422 `invalid_parameter` `{param, message}`. |
+| `GET` | `/events` | `{events: [{seq, kind, id, op, at}], next, last_seq}`. Optional `after` (default 0: rows with a greater seq), `kinds` (`verdict`, `assessment`, `case`; repeated or comma-separated), `include=record` (each row gains `record`, what the record's own route returns now, or null when it is gone, holds what JSON cannot carry (or nests more than 512 levels) or is of a kind this core does not know; an older core ignores the parameter, so its rows have no `record` key) [opensrm-ppv4y], `limit` (default 100, at least 1, capped at 1000), `wait` (seconds, default 0, capped at 30): with no rows, long-polls until a commit adds one (woken by the store's listener, re-reading every second regardless). `next` = the last row's seq, else `after`; `last_seq` = the newest seq of any kind (0 when empty): an `after` above it is a cursor ahead of the feed (a restored store), answered at once without waiting [opensrm-s11x]. 422 `invalid_parameter` `{param, message}`. |
 
 ### Named leases [opensrm-s85o]
 
@@ -191,7 +215,7 @@ Expiry is core's clock plus the TTL, never a caller's timestamp.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) or case_invalid (priority, service, briefing or blast_radius sent and not a string, or has_active_incident sent and not a boolean [opensrm-eq8w, opensrm-h45f]) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident (a null priority is derived). |
+| `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) or case_invalid (priority, service, briefing or blast_radius sent and not a string, or has_active_incident sent and not a boolean [opensrm-eq8w, opensrm-h45f]; or a field no response could carry, see below) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident (a null priority is derived). |
 | `GET` | `/cases` | list; query params: `state`, `priority`, `service`, `limit` (default 100). |
 | `GET` | `/cases/{case_id}` | dict \| 404 not_found; expired leases show state=pending. |
 | `PUT` | `/cases/{case_id}/lease` | 200 `{leased, holder}` \| 409 lease_conflict \| 422 expires_at in past or missing \| 404 not_found. `expires_at` is stored and compared as UTC text from 1.10.0 (before, an offset west of UTC read as expired and the case was granted twice) [opensrm-s85o]. |
@@ -582,6 +606,14 @@ Core-specific methods (not on the VerdictStore ABC):
   empty at its deadline, a write by another Store seen by polling, `wait`
   clamped. `include=record` (opensrm-ppv4y): each record as its own route
   returns it, null for one that is gone or that JSON cannot carry.
+- `test_unsendable_records.py` (opensrm-68mwp, opensrm-3avki,
+  opensrm-hcmaa) — NaN, Infinity, 1e999, a lone surrogate and nesting past
+  512 levels are 422 on every route that stores a body; rows an older core
+  stored are left out of each list, the page filled past them, null in the
+  feed, and core's own 500 by id. The fixtures are checked against Starlette's
+  encoder, not core's check.
+- `test_last_seq_errors.py` (opensrm-ja4ai) — a database error while reading
+  the feed's newest seq is a 500, never `last_seq` 0, and undoes a write.
 - `test_named_leases.py` (opensrm-s85o) — grant, renew (acquired_at kept,
   expiry extended), held by another (nothing changes), expired then granted
   afresh, expiry on core's clock, release by holder only, two holders racing

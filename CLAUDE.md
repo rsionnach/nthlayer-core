@@ -96,6 +96,11 @@ contract, or violate the "core is the only writer" invariant.
      inner record fails required-field validation. The body carries
      `envelope_version=null` for raw or `"1.0"` for unwrapped so
      callers can distinguish.
+     So does a field no JSON response could carry back (NaN, a lone
+     surrogate, more than 512 levels): `unsendable_field` [opensrm-68mwp].
+     Every other route refuses one as `invalid_json`, in `_parse_json_body`;
+     a new route gets that by default. Do not opt one out
+     (`check_sendable=False`) unless it makes the check itself.
    Pinned in `test_api.py`. Do not collapse these to a single 4xx.
    The historical `record_invalid` name was retired during
    opensrm-tu04.1.2 — handlers and the OpenAPI 3.1 spec use the

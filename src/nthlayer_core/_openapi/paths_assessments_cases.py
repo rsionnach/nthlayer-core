@@ -103,7 +103,12 @@ PATHS: dict[str, dict] = {
                         "``assessment_invalid``: the inner record lacks a "
                         "required field (id, service, kind, created_at), or "
                         "has one that is null, not a string or blank (empty "
-                        "or whitespace only) [opensrm-22dt, opensrm-h45f]."
+                        "or whitespace only) [opensrm-22dt, opensrm-h45f]; or "
+                        "a field holds what no response could carry back, "
+                        "named in ``fields`` with a ``message``: NaN or "
+                        "Infinity, text that is not valid Unicode (a lone "
+                        "surrogate), or objects and arrays that nest the "
+                        "record more than 512 levels deep [opensrm-68mwp]."
                     ),
                     "content": {
                         "application/json": {
@@ -127,7 +132,9 @@ PATHS: dict[str, dict] = {
                 "Returns assessments matching the optional filters. Filters "
                 "compose with AND semantics; omitted filters do not constrain "
                 "the result set. The response is a JSON array ordered by the "
-                "store's default ordering (newest first)."
+                "store's default ordering (newest first). A record an older "
+                "core stored that no JSON response can carry is left out, and "
+                "the page is filled from the records after it (opensrm-68mwp)."
             ),
             "operationId": "getAssessments",
             "tags": ["assessments"],
@@ -325,7 +332,10 @@ PATHS: dict[str, dict] = {
                         "``blast_radius`` was sent and is not a string, or "
                         "``has_active_incident`` was sent and is not a "
                         "boolean (``detail.fields`` names them; null counts "
-                        "as not sent) [opensrm-eq8w, opensrm-h45f]."
+                        "as not sent) [opensrm-eq8w, opensrm-h45f]; or a "
+                        "field holds what no response could carry back (NaN, "
+                        "Infinity, a lone surrogate, more than 512 levels), "
+                        "with a ``message`` [opensrm-68mwp]."
                     ),
                     "content": {
                         "application/json": {

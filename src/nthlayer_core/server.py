@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import threading
 import time
@@ -83,6 +82,7 @@ from nthlayer_core.store import (
     Noncanonical,
     Store,
     parse_relations,
+    unsendable_field,
     utc_key,
 )
 
@@ -146,8 +146,15 @@ def set_catalogue(catalogue: ManifestCatalogue) -> None:
 
 # -- Helpers --
 
-async def _parse_json_body(request: Request) -> tuple[dict | None, JSONResponse | None]:
-    """Parse request body as JSON. Returns (body, None) on success or (None, error_response) on failure."""
+async def _parse_json_body(
+    request: Request, *, check_sendable: bool = True,
+) -> tuple[dict | None, JSONResponse | None]:
+    """Parse request body as JSON. Returns (body, None) on success or (None, error_response) on failure.
+
+    A body no response could carry back (``unsendable_field``) is refused
+    here, on every route [opensrm-68mwp]. ``check_sendable=False`` is for a
+    route that makes the check itself, to answer with its own error code.
+    """
     try:
         body = await request.json()
         if not isinstance(body, dict):
@@ -155,12 +162,19 @@ async def _parse_json_body(request: Request) -> tuple[dict | None, JSONResponse 
                 {"error": "invalid_json", "detail": {"message": "Request body must be a JSON object"}},
                 status_code=422,
             )
-        return body, None
     except Exception:
         return None, JSONResponse(
             {"error": "invalid_json", "detail": {"message": "Request body must be valid JSON"}},
             status_code=422,
         )
+    unsendable = unsendable_field(body) if check_sendable else None
+    if unsendable is not None:
+        field, message = unsendable
+        return None, JSONResponse(
+            {"error": "invalid_json", "detail": {"fields": [field], "message": message}},
+            status_code=422,
+        )
+    return body, None
 
 
 # CloudEvents auto-detect on POST /verdicts and /assessments.
@@ -230,14 +244,15 @@ def _missing_strings(record: dict, required: tuple[str, ...]) -> list[str]:
             if not isinstance(record.get(f), str) or not record[f].strip()]
 
 
-def _validate_required(
+def _validate_record(
     record: dict,
     required: tuple[str, ...],
     *,
     error_code: str,
     envelope_version: str | None,
 ) -> JSONResponse | None:
-    """Check required fields on the inner record. Returns 422 on miss.
+    """Check the inner record: its required fields, then that a response could
+    carry it back. Returns 422 naming what fails.
 
     A field that is null, not a string or blank counts as missing
     (_missing_strings)."""
@@ -247,6 +262,17 @@ def _validate_required(
             {
                 "error": error_code,
                 "detail": {"fields": missing},
+                "envelope_version": envelope_version,
+            },
+            status_code=422,
+        )
+    unsendable = unsendable_field(record)
+    if unsendable is not None:
+        field, message = unsendable
+        return JSONResponse(
+            {
+                "error": error_code,
+                "detail": {"fields": [field], "message": message},
                 "envelope_version": envelope_version,
             },
             status_code=422,
@@ -419,7 +445,7 @@ async def post_verdict(request: Request) -> JSONResponse:
     ``specversion``) or a raw verdict dict. Envelopes are unwrapped before
     validation. See ``_unwrap_envelope`` for the error contract.
     """
-    body, err = await _parse_json_body(request)
+    body, err = await _parse_json_body(request, check_sendable=False)
     if err:
         return err
 
@@ -432,7 +458,7 @@ async def post_verdict(request: Request) -> JSONResponse:
         record = body
         envelope_version = None
 
-    err = _validate_required(
+    err = _validate_record(
         record, ("id", "type", "created_at"),
         error_code="verdict_invalid",
         envelope_version=envelope_version,
@@ -529,6 +555,9 @@ def _noncanonical(record: dict, envelope: dict | None) -> Noncanonical | None:
         body_producer = record.get("producer")
         system = body_producer.get("system") if isinstance(body_producer, dict) else None
         producer = system if isinstance(system, str) and system else UNKNOWN_PRODUCER
+    # The envelope is not checked as the record is: a source that is not
+    # valid Unicode must not cost the write.
+    producer = producer.encode("utf-8", "replace").decode("utf-8")
     return Noncanonical(producer=producer[:NONCANONICAL_FIELD_MAX],
                         reason=reason[:NONCANONICAL_FIELD_MAX])
 
@@ -578,14 +607,16 @@ async def get_verdicts(request: Request) -> JSONResponse:
 async def get_verdict(request: Request) -> JSONResponse:
     """Get a single verdict by ID."""
     vid = request.path_params["verdict_id"]
-    store = _get_store()
-    result = store.get_verdict(vid)
-    if result is None:
-        return JSONResponse(
-            {"error": "not_found", "detail": {"id": vid}},
-            status_code=404,
-        )
-    return JSONResponse(result)
+    try:
+        result = _get_store().get_verdict(vid)
+        if result is None:
+            return JSONResponse(
+                {"error": "not_found", "detail": {"id": vid}},
+                status_code=404,
+            )
+        return JSONResponse(result)
+    except Exception as e:  # also a stored record that JSONResponse cannot encode
+        return _store_error_response("get_verdict", e, verdict_id=vid)
 
 
 async def get_verdict_ancestors(request: Request) -> JSONResponse:
@@ -877,7 +908,7 @@ async def post_assessment(request: Request) -> JSONResponse:
     ``specversion``) or a raw assessment dict. See ``_unwrap_envelope``
     for the error contract.
     """
-    body, err = await _parse_json_body(request)
+    body, err = await _parse_json_body(request, check_sendable=False)
     if err:
         return err
 
@@ -890,7 +921,7 @@ async def post_assessment(request: Request) -> JSONResponse:
         record = body
         envelope_version = None
 
-    err = _validate_required(
+    err = _validate_record(
         record, ("id", "service", "kind", "created_at"),
         error_code="assessment_invalid",
         envelope_version=envelope_version,
@@ -943,21 +974,6 @@ async def get_assessment(request: Request) -> JSONResponse:
 # -- Deploy and config changes (opensrm-l6qh.2) --
 
 
-def _first_unencodable_field(change: dict) -> str | None:
-    """The first field holding text that is not valid Unicode, or None.
-
-    JSON allows a lone surrogate (``"\\ud800"``); json.dumps would store it
-    escaped, and every GET /changes whose page held the row would then fail
-    to encode its response. Refused at the door instead, field by field.
-    """
-    for field, value in change.items():
-        try:
-            json.dumps(value, ensure_ascii=False).encode("utf-8")
-        except UnicodeEncodeError:
-            return field
-    return None
-
-
 async def post_change(request: Request) -> JSONResponse:
     """Store a deploy, config, flag or infra change.
 
@@ -967,7 +983,7 @@ async def post_change(request: Request) -> JSONResponse:
     200 ``duplicate`` for the same id with identical content (a retry),
     409 ``change_conflict`` for the same id with different content.
     """
-    body, err = await _parse_json_body(request)
+    body, err = await _parse_json_body(request, check_sendable=False)
     if err:
         return err
 
@@ -991,12 +1007,13 @@ async def post_change(request: Request) -> JSONResponse:
             },
             status_code=422,
         )
-    unencodable = _first_unencodable_field(change)
-    if unencodable is not None:
+    unsendable = unsendable_field(change)
+    if unsendable is not None:
+        field, message = unsendable
         return JSONResponse(
             {
                 "error": "change_invalid",
-                "detail": {"field": unencodable, "message": f"{unencodable}: not valid Unicode"},
+                "detail": {"field": field, "message": message},
                 "envelope_version": envelope_version,
             },
             status_code=422,
@@ -1173,29 +1190,6 @@ def _parse_names(
     return names, None
 
 
-def _sendable(content: object) -> bool:
-    try:
-        JSONResponse(content)
-    except ValueError:  # UnicodeEncodeError is one
-        return False
-    return True
-
-
-def _with_records(store: Store, rows: list[dict]) -> list[dict]:
-    """``rows``, each with its ``record``: None when it is gone, is of a kind
-    this core does not know, or holds what JSON cannot carry (a lone
-    surrogate, NaN). One of the last would otherwise fail every page that
-    holds it, and stop a consumer there for good."""
-    records = store.feed_records(rows)
-    if not _sendable(records):
-        for i, record in enumerate(records):
-            if not _sendable(record):
-                records[i] = None
-                logger.warning("core_feed_record_unsendable", seq=rows[i]["seq"],
-                               kind=rows[i]["kind"], id=rows[i]["id"])
-    return [{**row, "record": record} for row, record in zip(rows, records, strict=True)]
-
-
 async def get_events(request: Request) -> JSONResponse:
     """The change feed: rows with seq > ``after``, oldest first.
 
@@ -1207,7 +1201,7 @@ async def get_events(request: Request) -> JSONResponse:
     past it (a store restored from a backup) is answered at once, without
     waiting, so the caller can tell it from being caught up [opensrm-s11x].
     ``include=record`` adds each row's ``record`` as its own route returns it
-    now, or null (see ``_with_records``) [opensrm-ppv4y].
+    now, or null (see ``Store.feed_records``) [opensrm-ppv4y].
     """
     params = request.query_params
     after, err = _parse_int_param(params, "after", 0)
@@ -1255,7 +1249,9 @@ async def get_events(request: Request) -> JSONResponse:
                     except asyncio.TimeoutError:
                         pass
         if include:
-            rows = _with_records(store, rows)
+            records = store.feed_records(rows)
+            rows = [{**row, "record": record}
+                    for row, record in zip(rows, records, strict=True)]
         # Read after the rows: seq only grows, so it is never below next.
         last_seq = store.last_seq()
     except Exception as e:
@@ -1300,7 +1296,7 @@ _CASE_OPTIONAL_FIELD_TYPES: dict[str, type] = {
 
 async def post_case(request: Request) -> JSONResponse:
     """Create a case from an underlying verdict."""
-    body, err = await _parse_json_body(request)
+    body, err = await _parse_json_body(request, check_sendable=False)
     if err:
         return err
 
@@ -1323,6 +1319,13 @@ async def post_case(request: Request) -> JSONResponse:
     if invalid:
         return JSONResponse(
             {"error": "case_invalid", "detail": {"fields": invalid}},
+            status_code=422,
+        )
+    unsendable = unsendable_field(body)
+    if unsendable is not None:
+        field, message = unsendable
+        return JSONResponse(
+            {"error": "case_invalid", "detail": {"fields": [field], "message": message}},
             status_code=422,
         )
 
@@ -1789,7 +1792,7 @@ async def put_component_state(request: Request) -> JSONResponse:
     text that is not valid Unicode (a lone surrogate).
     """
     component = request.path_params["component"]
-    body, err = await _parse_json_body(request)
+    body, err = await _parse_json_body(request, check_sendable=False)
     if err:
         return err
 
