@@ -69,15 +69,17 @@ def _commands(text: str) -> list[str]:
 def test_no_workflow_merges_a_pull_request():
     """An update that merges unread moves a pin as a tag would move.
 
-    This knows the plain ways to write a merge. A new job or step is caught by
+    This knows the plain ways to write a merge, and reads comments too: word
+    one differently if it trips this. A new job or step is caught by
     the list of privileged jobs below, however it merges. What it cannot see is
     a step already on that list whose script merges in some other way, say
     through a variable or a file it calls: that is left to review."""
     merges = re.compile(r"\bgh\b.*\bpr\b.*\bmerge\b|pulls/\S+/merge|pulls\.merge"
                         r"|auto-?merge|mergePullRequest", re.IGNORECASE)
     for name, text in _workflows().items():
-        for part in (text, *_commands(text)):
-            assert not merges.search(part), name
+        found = [match.group() for part in (text, *_commands(text))
+                 if (match := merges.search(part))]
+        assert found == [], name
 
 
 def _is_privileged(workflow: dict, job: dict) -> bool:
@@ -91,17 +93,19 @@ def _is_privileged(workflow: dict, job: dict) -> bool:
             or "secrets" in f"{job} {workflow.get('env')}".lower())
 
 
+def _privileged_jobs() -> dict[tuple[str, str], dict]:
+    """(file, job id) to job."""
+    workflows = {name: yaml.safe_load(text) for name, text in _workflows().items()}
+    return {(name, job_id): job for name, workflow in workflows.items()
+            for job_id, job in workflow["jobs"].items() if _is_privileged(workflow, job)}
+
+
 def test_the_privileged_jobs_and_their_steps_are_these():
     """A new job, or a new step in one of these, is added here on purpose: it
     could merge, publish, or restore a cache that other jobs write."""
-    steps = {}
-    for name, text in _workflows().items():
-        workflow = yaml.safe_load(text)
-        for job_id, job in workflow["jobs"].items():
-            if _is_privileged(workflow, job):
-                steps[name, job_id] = [
-                    step["uses"].partition("@")[0] if "uses" in step else step["name"]
-                    for step in job.get("steps", [])]
+    steps = {key: [step["uses"].partition("@")[0] if "uses" in step else step["name"]
+                   for step in job.get("steps", [])]
+             for key, job in _privileged_jobs().items()}
     assert steps == {
         ("release-please.yml", "release-please"): [
             "actions/create-github-app-token", "googleapis/release-please-action",
@@ -119,8 +123,11 @@ def test_the_privileged_jobs_and_their_steps_are_these():
 
 def test_the_privileged_jobs_keep_no_uv_cache():
     """setup-uv caches by default on GitHub's runners, and other jobs write it."""
-    for name in ("release.yml", "lock-refresh.yml"):
-        (job,) = yaml.safe_load(_workflows()[name])["jobs"].values()
-        (uv,) = [step for step in job["steps"]
+    uv_inputs = [(key, step.get("with")) for key, job in _privileged_jobs().items()
+                 for step in job.get("steps", [])
                  if step.get("uses", "").startswith("astral-sh/setup-uv@")]
-        assert uv["with"] == {"enable-cache": False}, name
+    assert dict(uv_inputs) == {
+        ("lock-refresh.yml", "refresh"): {"enable-cache": False},
+        ("release.yml", "publish"): {"enable-cache": False},
+    }
+    assert len(uv_inputs) == 2

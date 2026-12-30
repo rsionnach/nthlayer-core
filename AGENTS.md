@@ -73,8 +73,8 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
   the suite against nthlayer-common's `main`, daily and on dispatch, minus
   the floor-equality guard. Not a required check; a red run means a bead or
   a floor raise.
-- `googleapis/release-please-action@v4`. Push to `main` inspects
-  Conventional Commits and maintains a release PR that bumps
+- `googleapis/release-please-action` (`release-please.yml`). Push to `main`
+  inspects Conventional Commits and maintains a release PR that bumps
   `pyproject.toml` and appends `CHANGELOG.md`. Config:
   `release-please-config.json` + `.release-please-manifest.json`.
 - Conventional Commit taxonomy: `feat`/`fix`/`perf`/`deps`/`refactor`/
@@ -85,24 +85,23 @@ Ecosystem testing conventions: [../nthlayer/docs/testing.md](../nthlayer/docs/te
   `python:3.11-slim` container mounts `dist/` and `tests/smoke/`
   read-only, installs the freshly-built wheel + pytest, runs the
   smoke suite. Failure blocks publish.
-- **Known trigger issue:** `release.yml` fires on `release:
-  published`. The `GITHUB_TOKEN`-cascade-block means
-  release-please-created releases do not trigger `release.yml`
-  automatically (tag `v1.1.0` did NOT auto-publish to PyPI).
-  Remediation: pivot to `push: tags: ['v*']` trigger or configure
-  release-please with a PAT. See bead `opensrm-pdoe`.
+- The release is made with the release App's token, not `GITHUB_TOKEN`,
+  whose events start no workflow; that is why `release.yml` runs by itself.
 - **Python dependencies:** `.github/workflows/lock-refresh.yml` upgrades
   `uv.lock` each Monday, with nthlayer-common at the floor tag, and keeps
   one pull request, "Refresh the locked dependencies", on the branch
   `lock-refresh`. Majors come along, so nothing merges it by itself: read
-  what it upgrades, then merge it on green CI, bound to its head. If CI is
-  red on it, push the fix to that branch; the pull request then needs a
-  gate, and the job fails rather than overwrite it for as long as it is
-  open. It never moves the nthlayer-common floor (CLAUDE.md rule 10).
+  what it upgrades, then merge it on green CI with `--match-head-commit`.
+  If CI is red on it, push the fix to that branch; the pull request then
+  needs an R5 gate (`docs/r5-gate.md` in the nthlayer repo), and the job
+  fails rather than overwrite it for as long as it is open. It never moves
+  the nthlayer-common floor (CLAUDE.md rule 10).
   `scripts/propose_lock.py` is nthlayer-bench's, byte for byte: change both.
 - **GitHub Actions:** an action from outside GitHub is pinned to a commit,
   with its version in a comment; GitHub's own `actions/*` stay on a major
   tag. Dependabot (`.github/dependabot.yml`) proposes updates on Mondays,
-  and nothing merges them by itself: read the action's changes, and check
-  the commit against its tag, first [opensrm-sut3q]. `dependabot.yml` has no Python entry: Dependabot cannot
+  and nothing merges them by itself. Before merging one, read the action's
+  changes and check that its new commit is what the version's tag names
+  (`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`): no test can
+  [opensrm-sut3q]. `dependabot.yml` has no Python entry: Dependabot cannot
   read a path source outside this repo [opensrm-qr1w].
