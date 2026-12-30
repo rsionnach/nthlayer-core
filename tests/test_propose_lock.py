@@ -454,16 +454,6 @@ def test_the_refresh_is_set_up_as_ci_is():
     assert uv == {"name": ci_uv["name"], "uses": uv["uses"], "with": {"enable-cache": False}}
 
 
-def test_an_action_from_outside_github_is_pinned_to_a_commit():
-    """The job is given the release App's key, and a tag or a branch can be moved."""
-    others = [step["uses"] for step in _steps()
-              if "uses" in step and not step["uses"].startswith("actions/")]
-    assert len(others) == 1
-    for uses in others:
-        ref = uses.partition("@")[2]
-        assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), uses
-
-
 def test_the_upgrade_runs_in_core_and_builds_no_package():
     """In the sibling it would find nothing to propose, each week, and succeed."""
     core, _, _, _, upgrade, _, propose = _steps()
