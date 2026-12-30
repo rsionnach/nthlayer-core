@@ -9,13 +9,12 @@ import yaml
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
 from nthlayer_common.manifest import ManifestLoadError, load_manifest
-from nthlayer_common.manifest.models import Dependency, SourceFormat
+from nthlayer_common.manifest.models import Dependency, DependencySLO, SourceFormat
 
 from nthlayer_core.catalogue import (
     ManifestCatalogue,
-    _as_ratio_if_legacy,
+    _dependency_to_dict,
     _dependency_type,
-    _is_servable,
 )
 from nthlayer_core.openapi_spec import OPENAPI
 from nthlayer_core.server import app, set_catalogue, set_store
@@ -1023,31 +1022,58 @@ class TestLegacyDependencyGuarantees:
 
 
 class TestGuaranteeGuard:
-    """The check a guarantee passes before it is served, called directly: no
-    manifest reaches it with these availabilities from a common newer than
-    core's floor, which refuses them at load. JSON has no NaN or infinity, and
-    the OpenAPI item wants a number from 0 to 1."""
+    """An availability that is not a ratio is dropped from the dependency and
+    logged. Built from common's models, not a manifest: the legacy and v2
+    parsers of a common newer than core's floor refuse these at load, and
+    only srm/v1's still lets them through."""
 
-    @pytest.mark.parametrize("value", [
-        pytest.param(float("nan"), id="nan"),
-        pytest.param(float("inf"), id="inf"),
-        pytest.param(-0.5, id="negative"),
-        pytest.param(1.005, id="over-one"),
-        pytest.param(2, id="int-over-one"),
-        pytest.param(True, id="boolean"),
-        pytest.param("0.999", id="string"),
-        # Too large for a float: math.isfinite would raise [opensrm-sgyg].
-        pytest.param(10**400, id="huge-int"),
+    @staticmethod
+    def _served(availability, source_format):
+        dependency = Dependency(name="ledger", type="api", slo=DependencySLO(
+            availability=availability, latency_p99="200ms"))
+        with structlog.testing.capture_logs() as logs:
+            served = _dependency_to_dict(dependency, "pay", source_format)
+        return served["slo"], [
+            (e["event"], e["service"], e["dependency"], e["key"], e["value_type"],
+             e["source_format"]) for e in logs]
+
+    # A legacy availability is a percentage, logged as the ratio it became.
+    @pytest.mark.parametrize("percentage, logged_type", [
+        pytest.param(float("nan"), "float", id="nan"),
+        pytest.param(float("inf"), "float", id="inf"),
+        pytest.param(-0.5, "float", id="negative"),
+        pytest.param(100.5, "float", id="over-100"),
+        pytest.param(150, "float", id="int-over-100"),
+        pytest.param(True, "bool", id="boolean"),
+        pytest.param("99.9", "str", id="string"),
+        # Too large for a float: dividing it raises [opensrm-sgyg].
+        pytest.param(10**400, "int", id="huge-int"),
     ])
-    def test_an_availability_that_is_not_a_ratio_is_refused(self, value):
-        assert _is_servable("availability", value) is False
+    def test_a_legacy_percentage_out_of_range_is_dropped(self, percentage, logged_type):
+        assert self._served(percentage, SourceFormat.LEGACY) == ({"latency_p99": "200ms"}, [
+            ("dependency_guarantee_dropped", "pay", "ledger", "availability", logged_type,
+             "legacy")])
 
-    @pytest.mark.parametrize("value", [0, 1, 0.0, 0.9995, 1.0])
-    def test_a_ratio_is_served(self, value):
-        assert _is_servable("availability", value) is True
+    @pytest.mark.parametrize("ratio, logged_type", [
+        pytest.param(float("nan"), "float", id="nan"),
+        pytest.param(-0.5, "float", id="negative"),
+        pytest.param(1.005, "float", id="over-one"),
+        pytest.param(2, "int", id="int-over-one"),
+        pytest.param(-1, "int", id="int-negative"),
+        pytest.param(True, "bool", id="boolean"),
+        pytest.param("0.999", "str", id="string"),
+        # Too large for a float: math.isfinite would raise [opensrm-sgyg].
+        pytest.param(10**400, "int", id="huge-int"),
+    ])
+    def test_a_v2_ratio_out_of_range_is_dropped(self, ratio, logged_type):
+        assert self._served(ratio, SourceFormat.OPENSRM_V2) == ({"latency_p99": "200ms"}, [
+            ("dependency_guarantee_dropped", "pay", "ledger", "availability", logged_type,
+             "opensrm_v2")])
 
-    def test_a_percentage_too_large_to_divide_is_left_for_the_guard(self):
-        assert _as_ratio_if_legacy("availability", 10**400, SourceFormat.LEGACY) == 10**400
+    @pytest.mark.parametrize("ratio", [0, 1, 0.0, 0.9995, 1.0])
+    def test_a_v2_ratio_is_served_as_it_is(self, ratio):
+        assert self._served(ratio, SourceFormat.OPENSRM_V2) == (
+            {"availability": ratio, "latency_p99": "200ms"}, [])
 
 
 # v2 dependencies name their kind by the entity ref (opensrm spec/v2/AUTHORING.md

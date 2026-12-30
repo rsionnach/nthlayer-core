@@ -235,7 +235,8 @@ def test_canary_tests_common_main_and_never_gates_a_pr():
     canary green on less than the suite [opensrm-eni5]."""
     canary, ci = _workflow(CANARY), _workflow(CI)
     assert canary.keys() == {"name", "on", "permissions", "jobs"}
-    assert set(canary["on"]) == {"schedule", "workflow_dispatch"}
+    assert canary["on"] == {"schedule": [{"cron": "17 6 * * *"}], "workflow_dispatch": None}
+    assert canary["permissions"] == ci["permissions"]
     (job,), ci_job = canary["jobs"].values(), ci["jobs"]["test"]
     assert {k: v for k, v in job.items() if k != "steps"} == {
         k: v for k, v in ci_job.items() if k != "steps"}
@@ -244,7 +245,7 @@ def test_canary_tests_common_main_and_never_gates_a_pr():
     assert (core, install) == (ci_core, ci_install)
     assert python["run"] == ci_python["run"] and python.keys() == ci_python.keys()
     assert common["with"] == ci_common["with"] | {"ref": "main"}
-    assert common.keys() == ci_common.keys()
+    assert common.keys() == ci_common.keys() and common["uses"] == ci_common["uses"]
     assert uv == {k: v for k, v in ci_uv.items() if k != "with"}
     assert suite.keys() == ci_suite.keys()
     assert suite["working-directory"] == ci_suite["working-directory"]

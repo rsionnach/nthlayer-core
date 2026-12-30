@@ -496,8 +496,14 @@ def test_it_runs_each_week_and_nothing_hides_a_failure():
     assert workflow["concurrency"] == {"group": "lock-refresh"}
     (job,) = workflow["jobs"].values()
     assert 5 <= job["timeout-minutes"] <= 30
-    for part in (job, *job["steps"]):
-        assert "continue-on-error" not in part and "if" not in part
+    # No env, defaults, shell, if or continue-on-error: any could make the
+    # upgrade find nothing, or a failed step pass.
+    assert workflow.keys() == {"name", True, "permissions", "concurrency", "jobs"}
+    assert job.keys() == {"runs-on", "timeout-minutes", "steps"}
+    *_, upgrade, token, propose = job["steps"]
+    assert upgrade.keys() == {"name", "working-directory", "run"}
+    assert token.keys() == {"uses", "id", "with"}
+    assert propose.keys() == {"name", "working-directory", "env", "run"}
 
 
 def test_dependabot_is_not_asked_for_what_it_cannot_read():
