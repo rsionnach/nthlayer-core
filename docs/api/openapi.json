@@ -551,7 +551,7 @@
     "/verdicts/{verdict_id}/ancestors": {
       "get": {
         "summary": "Get verdict ancestors",
-        "description": "Returns the ancestors of a verdict by walking the ``parent_ids`` chain upward via the lineage index. The optional ``max_hops`` query parameter caps traversal depth (0 = unlimited).",
+        "description": "Returns the ancestors of a verdict by walking the ``parent_ids`` chain upward via the lineage index. The optional ``max_hops`` query parameter caps traversal depth (0 = unlimited). A verdict an older core stored that no JSON response can carry is left out (opensrm-68mwp).",
         "operationId": "getVerdictAncestors",
         "tags": [
           "verdicts"
@@ -623,7 +623,7 @@
     "/verdicts/{verdict_id}/descendants": {
       "get": {
         "summary": "Get verdict descendants",
-        "description": "Returns the descendants of a verdict by walking the lineage index downward (verdicts whose ``parent_ids`` transitively include this id).",
+        "description": "Returns the descendants of a verdict by walking the lineage index downward (verdicts whose ``parent_ids`` transitively include this id). A verdict an older core stored that no JSON response can carry is left out (opensrm-68mwp).",
         "operationId": "getVerdictDescendants",
         "tags": [
           "verdicts"
@@ -1871,7 +1871,7 @@
             }
           },
           "422": {
-            "description": "Body is not a JSON object (``invalid_json``), or the change failed validation (``change_invalid``, detail ``{field, message}``). ``service``, if written as a ``component:`` ref, must be exactly ``component:<namespace>/<name>``: lowercase kind, both parts non-blank, no surrounding whitespace. A short ``component:checkout`` is refused, including a retry of one stored before the refusal.",
+            "description": "Body is not a JSON object (``invalid_json``), or the change failed validation (``change_invalid``, detail ``{field, message}``), which includes a field no response could carry back (NaN, Infinity, a lone surrogate, more than 512 levels; opensrm-68mwp). ``service``, if written as a ``component:`` ref, must be exactly ``component:<namespace>/<name>``: lowercase kind, both parts non-blank, no surrounding whitespace. A short ``component:checkout`` is refused, including a retry of one stored before the refusal.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3306,7 +3306,7 @@
     "/monitoring/stuck-action-requests": {
       "get": {
         "summary": "List stuck action_request verdicts",
-        "description": "Diagnostic endpoint for the respond worker: returns action_request verdicts older than the threshold (default 60 seconds, override via ?threshold=) that still have no corresponding case. A non-empty list signals a silent failure in case creation.",
+        "description": "Diagnostic endpoint for the respond worker: returns action_request verdicts older than the threshold (default 60 seconds, override via ?threshold=) that still have no corresponding case. A non-empty list signals a silent failure in case creation. A verdict an older core stored that no JSON response can carry is left out (opensrm-68mwp).",
         "operationId": "getStuckActionRequests",
         "tags": [
           "monitoring"

@@ -405,7 +405,9 @@ PATHS: dict[str, dict] = {
                 "Returns the ancestors of a verdict by walking the "
                 "``parent_ids`` chain upward via the lineage index. The "
                 "optional ``max_hops`` query parameter caps traversal "
-                "depth (0 = unlimited)."
+                "depth (0 = unlimited). A verdict an older core stored "
+                "that no JSON response can carry is left out "
+                "(opensrm-68mwp)."
             ),
             "operationId": "getVerdictAncestors",
             "tags": ["verdicts"],
@@ -470,7 +472,9 @@ PATHS: dict[str, dict] = {
             "description": (
                 "Returns the descendants of a verdict by walking the "
                 "lineage index downward (verdicts whose ``parent_ids`` "
-                "transitively include this id)."
+                "transitively include this id). A verdict an older core "
+                "stored that no JSON response can carry is left out "
+                "(opensrm-68mwp)."
             ),
             "operationId": "getVerdictDescendants",
             "tags": ["verdicts"],

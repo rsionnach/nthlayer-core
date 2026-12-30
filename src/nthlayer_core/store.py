@@ -1109,9 +1109,10 @@ class Store(VerdictStore):
         """The first ``limit`` sendable records of ``sql``, which has no LIMIT.
 
         A record that cannot be sent is left out and the page filled from
-        what follows it: readers take a page shorter than ``limit`` as the
-        last one (learn and Bench page GET /verdicts that way). A negative
-        ``limit`` is SQLite's: no limit.
+        what follows it, by reading again from the start with twice the LIMIT:
+        readers take a page shorter than ``limit`` as the last one (learn and
+        Bench page GET /verdicts that way). A negative ``limit`` is SQLite's:
+        no limit.
         """
         fetch = limit
         while True:
@@ -1146,14 +1147,16 @@ class Store(VerdictStore):
                 loaded.append((row, json.loads(row["content"])))
             except RecursionError:
                 unsendable.append(row["id"])
-        untold: set[str] = set()
+        unreadable_outcome: set[str] = set()
         if derive:
-            self._with_derived([record for _, record in loaded], untold)
+            self._with_derived([record for _, record in loaded], unreadable_outcome)
         found: list[tuple[str, dict[str, Any]]] = []
         for row, record in loaded:
+            # The row's text is not all of a verdict whose outcome came from a
+            # child, so _suspect cannot clear that one.
             overlaid = derive and record["derived"]["outcome_in_effect_id"] is not None
             check = overlaid or _suspect(row["content"])
-            if row["id"] in untold or (check and unsendable_field(record)):
+            if row["id"] in unreadable_outcome or (check and unsendable_field(record)):
                 unsendable.append(row["id"])
             else:
                 found.append((row["id"], record))
@@ -1162,7 +1165,7 @@ class Store(VerdictStore):
     # -- Derived outcome state [opensrm-5lo1] --
 
     def _with_derived(
-        self, verdicts: list[dict[str, Any]], untold: set[str] | None = None,
+        self, verdicts: list[dict[str, Any]], unreadable_outcome: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Overlay each verdict's outcome in effect and add its ``derived`` block.
 
@@ -1194,9 +1197,9 @@ class Store(VerdictStore):
         (one per target it resolves), is a fresh ``json.loads``, so no two
         returned dicts share an outcome object.
 
-        With ``untold``, a verdict with an outcome child nested too deep to
-        read has its id added there, for the caller to leave out: its outcome
-        in effect cannot be told. Without, that raises RecursionError.
+        With ``unreadable_outcome``, a verdict with an outcome child nested too
+        deep to read has its id added there, for the caller to leave out: its
+        outcome in effect cannot be told. Without, that raises RecursionError.
         """
         ids = sorted({v["id"] for v in verdicts if isinstance(v.get("id"), str)})
         reversed_ids: set[str] = set()
@@ -1237,9 +1240,9 @@ class Store(VerdictStore):
                 try:
                     child = json.loads(row["content"])
                 except RecursionError:
-                    if untold is None:
+                    if unreadable_outcome is None:
                         raise
-                    untold.add(row["target_id"])
+                    unreadable_outcome.add(row["target_id"])
                     continue
                 # Keyed by child id. NOT EXISTS keeps the two branches
                 # disjoint today; the key keeps a child counted once anyway.
@@ -2092,7 +2095,7 @@ class Store(VerdictStore):
                 f"component state must not have a top-level "
                 f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
             )
-        problem = _state_problem(state)
+        problem = _structure_problem(state)
         if problem is not None:
             raise InvalidComponentState("not_json", problem)
         try:
@@ -2541,7 +2544,7 @@ def _insert_relation(conn: sqlite3.Connection, source_id: str, relation: Relatio
     )
 
 
-def _state_problem(
+def _structure_problem(
     value: Any,
     *,
     what: str = "component state",
@@ -2593,7 +2596,7 @@ def unsendable_field(record: dict[str, Any]) -> tuple[str, str] | None:
         name = field.encode("utf-8", "backslashreplace").decode("utf-8")
         if name != field:
             return name, f"{name}: the field's name is not valid Unicode"
-        problem = _state_problem(value, what=field, level=2)
+        problem = _structure_problem(value, what=field, level=2)
         if problem is None:
             try:
                 json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
@@ -2609,7 +2612,7 @@ def unsendable_field(record: dict[str, Any]) -> tuple[str, str] | None:
 def child_value_problem(field: str, value: Any) -> str | None:
     """Why ``value``, which a response can carry (``unsendable_field``), nests
     too deep to go into a child verdict core builds; None when it does not."""
-    return _state_problem(value, what=field, limit=MAX_CHILD_VALUE_DEPTH)
+    return _structure_problem(value, what=field, limit=MAX_CHILD_VALUE_DEPTH)
 
 
 def _suspect(content: str) -> bool:

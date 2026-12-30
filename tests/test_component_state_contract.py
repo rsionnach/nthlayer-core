@@ -511,7 +511,7 @@ def _corpus() -> list[tuple[str, object, bool]]:
     Plus five states with no bad branch, which must be accepted.
 
     Why it exists: the store walks a state with its own stack
-    (`_state_problem`), and the provenance kill check kept finding walks
+    (`_structure_problem`), and the provenance kill check kept finding walks
     that skipped some children (the first few, the last, every second, past
     the fourth, beside a sibling container) yet passed every hand-written
     case. Here every placement is tried and checked against an independent

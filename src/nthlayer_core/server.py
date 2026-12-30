@@ -680,7 +680,7 @@ def _child_of(
     The judgment is not a decision, so it states no confidence: 0.0 keeps
     the child out of any high-confidence sample.
     """
-    service = _sendable_or_none(original.get("service"))
+    service = _copyable_or_none(original.get("service"))
     child = Verdict(
         id=child_id,
         version=1,
@@ -691,7 +691,7 @@ def _child_of(
         outcome=outcome,
         verdict_type="outcome_resolution",
         pipeline_latency_ms=pipeline_latency_ms,
-        chain_depth=(_sendable_or_none(original.get("chain_depth")) or 0) + 1,
+        chain_depth=(_copyable_or_none(original.get("chain_depth")) or 0) + 1,
         parent_ids=[original_id],
         service=service,
         relations=relations,
@@ -763,10 +763,10 @@ def _override_child(
 
 def _outcome_resolution(verdict: dict) -> str | None:
     outcome = verdict.get("outcome")
-    return _sendable_or_none(outcome.get("resolution")) if isinstance(outcome, dict) else None
+    return _copyable_or_none(outcome.get("resolution")) if isinstance(outcome, dict) else None
 
 
-def _sendable_or_none(value):
+def _copyable_or_none(value):
     """``value`` copied from a stored verdict into a new child, or None when
     no response could carry it, or it nests too deep to build the child: a bad
     stored verdict must not make its child unreadable too, nor stop it being

@@ -80,7 +80,9 @@ PATHS: dict[str, dict] = {
                 "422": {
                     "description": (
                         "Body is not a JSON object (``invalid_json``), or the change "
-                        "failed validation (``change_invalid``, detail ``{field, message}``). "
+                        "failed validation (``change_invalid``, detail ``{field, message}``), "
+                        "which includes a field no response could carry back (NaN, Infinity, "
+                        "a lone surrogate, more than 512 levels; opensrm-68mwp). "
                         "``service``, if written as a ``component:`` ref, must be exactly "
                         "``component:<namespace>/<name>``: lowercase kind, both parts "
                         "non-blank, no surrounding whitespace. A short ``component:checkout`` "

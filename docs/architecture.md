@@ -44,7 +44,7 @@ nthlayer-core/
                   # hard rule 4). Both carry envelope_version
                   # (None=envelope-level, "1.0"=inner record
                   # validated). Helpers: _looks_like_envelope(),
-                  # _unwrap_envelope(), _validate_required().
+                  # _unwrap_envelope(), _validate_record().
                   # _store_error_response(handler, exc, **context):
                   # logs full exception server-side via structlog
                   # (core_store_error event), returns generic
@@ -86,10 +86,11 @@ One such record used to fail every list and feed page that held it.
 
 - *At intake* every route refuses a body with one, 422 naming the field:
   `verdict_invalid`, `assessment_invalid`, `case_invalid` or `change_invalid`
-  on those four POSTs, `invalid_json` on every other route. In a CloudEvents
-  attribute it is 400 `envelope_invalid`. The nesting limit
-  is a component state's, 512 levels, the record itself being the first, so
-  the Python version does not decide it. `_parse_json_body` makes the check
+  on those four POSTs, `invalid_json` on every other route (on
+  `PUT /component-state` with a message only, from the store's own check of the
+  state). In a CloudEvents attribute it is 400 `envelope_invalid`. The nesting
+  limit is a component state's, 512 levels, the record itself being the first,
+  so the Python version does not decide it. `_parse_json_body` makes the check
   unless the route opts out to answer with its own code.
 - *Rows an older core stored* are left out of the lists of verdicts and
   assessments, `/ancestors`, `/descendants` and
@@ -111,7 +112,7 @@ One such record used to fail every list and feed page that held it.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/verdicts` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content, opensrm-rmf9) \| 400 `envelope_invalid` (malformed CE envelope, envelope_version=null) \| 422 `verdict_invalid` (id/type/created_at missing, null, not a string or blank [opensrm-22dt, opensrm-h45f]; envelope_version=null for raw, "1.0" for unwrapped envelope; also an outcome or reversal child, `fields: [relations]` or `[type]`, opensrm-bjlu; or a field no response could carry, see below) \| 409 duplicate (same id, different content). `+00:00` timezone offset in `created_after`/`created_before` URL-safe (+ decoded as space handled). |
+| `POST` | `/verdicts` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content, opensrm-rmf9) \| 400 `envelope_invalid` (malformed CE envelope, envelope_version=null) \| 422 `verdict_invalid` (id/type/created_at missing, null, not a string or blank [opensrm-22dt, opensrm-h45f]; envelope_version=null for raw, "1.0" for unwrapped envelope; also an outcome or reversal child, `fields: [relations]` or `[type]`, opensrm-bjlu; or a field no response could carry, see above) \| 409 duplicate (same id, different content). `+00:00` timezone offset in `created_after`/`created_before` URL-safe (+ decoded as space handled). |
 | `GET` | `/verdicts` | list; query params: `service`, `type`, `created_after`, `created_before`, `limit` (default 100). |
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
@@ -178,7 +179,7 @@ one: it is the VerdictStore round-trip of what was written.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/assessments` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content) \| 422 assessment_invalid (required: id, service, kind, created_at, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]; or a field no response could carry, see below) \| 409 duplicate (different content). |
+| `POST` | `/assessments` | 201 `{id}` \| 200 `{id, duplicate: true}` (same id and content) \| 422 assessment_invalid (required: id, service, kind, created_at, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]; or a field no response could carry, see above) \| 409 duplicate (different content). |
 | `GET` | `/assessments` | list; query params: `service`, `kind`, `limit` (default 100). |
 | `GET` | `/assessments/{assessment_id}` | the stored assessment \| 404 `not_found` [opensrm-ppv4y]. |
 
@@ -189,7 +190,7 @@ Not OpenSRM §10 manifest change events. Validated by nthlayer-common's
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/changes` | Envelope or raw. 201 `{id}` new \| 200 `{id, duplicate: true}` same id, identical content (received_at aside) \| 409 `change_conflict` `{id}` \| 422 `change_invalid` `{field, message}` (including a field no response could carry, see below) \| 422 `invalid_json` \| 400 `envelope_invalid`. |
+| `POST` | `/changes` | Envelope or raw. 201 `{id}` new \| 200 `{id, duplicate: true}` same id, identical content (received_at aside) \| 409 `change_conflict` `{id}` \| 422 `change_invalid` `{field, message}` (including a field no response could carry, see above) \| 422 `invalid_json` \| 400 `envelope_invalid`. |
 | `GET` | `/changes` | `{changes, truncated, next_offset}`. Required: `service` (repeatable), `occurred_after`, `occurred_before` (ISO 8601 with timezone, inclusive); optional `environment`, `limit` (default 100, at least 1, capped at 1000; `truncated` is against the capped limit), `offset`. Newest first, ties by id; a change stored mid-paging can repeat a row on the next page (never skip one), so dedupe by `id`. Each change's `service` is returned as posted (possibly a ref form): normalize before comparing. Empty `environment` is refused. 422 `change_query_invalid` `{param, message}`; 422 `invalid_parameter` for a bad `limit`/`offset`. |
 
 ### Change feed [opensrm-8fn6]
@@ -220,7 +221,7 @@ Expiry is core's clock plus the TTL, never a caller's timestamp.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) or case_invalid (priority, service, briefing or blast_radius sent and not a string, or has_active_incident sent and not a boolean [opensrm-eq8w, opensrm-h45f]; or a field no response could carry, see below) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident (a null priority is derived). |
+| `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) or case_invalid (priority, service, briefing or blast_radius sent and not a string, or has_active_incident sent and not a boolean [opensrm-eq8w, opensrm-h45f]; or a field no response could carry, see above) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident (a null priority is derived). |
 | `GET` | `/cases` | list; query params: `state`, `priority`, `service`, `limit` (default 100). |
 | `GET` | `/cases/{case_id}` | dict \| 404 not_found; expired leases show state=pending. |
 | `PUT` | `/cases/{case_id}/lease` | 200 `{leased, holder}` \| 409 lease_conflict \| 422 expires_at in past or missing \| 404 not_found. `expires_at` is stored and compared as UTC text from 1.10.0 (before, an offset west of UTC read as expired and the case was granted twice) [opensrm-s85o]. |
