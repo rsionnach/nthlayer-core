@@ -238,8 +238,11 @@ def test_canary_tests_common_main_and_never_gates_a_pr():
     # The whole command: a -k, an --ignore, a narrower path or an "|| true"
     # would leave the canary green on less than the suite [opensrm-eni5].
     guard = "tests/test_dependency_declarations.py::test_declared_floor_is_the_version_under_test"
-    (pytest_run,) = [step["run"] for step in job["steps"] if "pytest" in step.get("run", "")]
-    assert shlex.split(pytest_run) == [
+    (suite,) = [step for step in job["steps"] if "pytest" in step.get("run", "")]
+    assert shlex.split(suite["run"]) == [
         "uv", "run", "pytest", "tests/", "--tb=short", "--deselect", guard]
+    # In core, not the sibling, and with no PYTEST_ADDOPTS from any level.
+    assert suite["working-directory"] == job["steps"][0]["with"]["path"] == "nthlayer-core"
+    assert "env" not in canary and "defaults" not in canary
     for part in (job, *job["steps"]):
-        assert "continue-on-error" not in part and "if" not in part
+        assert not {"continue-on-error", "if", "env", "defaults"} & part.keys()

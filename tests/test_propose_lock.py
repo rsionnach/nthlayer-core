@@ -450,7 +450,18 @@ def test_the_refresh_is_set_up_as_ci_is():
     assert floor == ci_floor
     # Without CI's cache: a job that is given a token starts from nothing kept.
     assert "with" in ci_uv
-    assert uv == {key: value for key, value in ci_uv.items() if key != "with"}
+    assert uv.keys() == ci_uv.keys() - {"with"}
+    assert uv["uses"].partition("@")[0] == ci_uv["uses"].partition("@")[0]
+
+
+def test_an_action_from_outside_github_is_pinned_to_a_commit():
+    """The job is given the release App's key, and a tag or a branch can be moved."""
+    others = [step["uses"] for step in _steps()
+              if "uses" in step and not step["uses"].startswith("actions/")]
+    assert len(others) == 1
+    for uses in others:
+        ref = uses.partition("@")[2]
+        assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), uses
 
 
 def test_the_upgrade_runs_in_core_and_no_package_does():
