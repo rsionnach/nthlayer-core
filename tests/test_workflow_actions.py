@@ -58,14 +58,26 @@ def test_each_action_is_pinned_to_one_commit_everywhere():
     assert {action: refs for action, refs in pins.items() if len(refs) > 1} == {}
 
 
+def _commands(text: str) -> list[str]:
+    """Each step's `run` on one line, as the shell reads a folded or a
+    backslash-continued command."""
+    return [re.sub(r"[\s\\]+", " ", step["run"])
+            for job in yaml.safe_load(text)["jobs"].values()
+            for step in job.get("steps", []) if "run" in step]
+
+
 def test_no_workflow_merges_a_pull_request():
-    """An update that merges unread moves a pin as a tag would move. This reads
-    the text; a new job or step that merges some other way is caught by the
-    list of privileged jobs below."""
+    """An update that merges unread moves a pin as a tag would move.
+
+    This knows the plain ways to write a merge. A new job or step is caught by
+    the list of privileged jobs below, however it merges. What it cannot see is
+    a step already on that list whose script merges in some other way, say
+    through a variable or a file it calls: that is left to review."""
     merges = re.compile(r"\bgh\b.*\bpr\b.*\bmerge\b|pulls/\S+/merge|pulls\.merge"
                         r"|auto-?merge|mergePullRequest", re.IGNORECASE)
     for name, text in _workflows().items():
-        assert not merges.search(text), name
+        for part in (text, *_commands(text)):
+            assert not merges.search(part), name
 
 
 def _is_privileged(workflow: dict, job: dict) -> bool:
@@ -73,8 +85,9 @@ def _is_privileged(workflow: dict, job: dict) -> bool:
     secret. With no `permissions` at all, a repo setting decides: count it."""
     permissions = job.get("permissions", workflow.get("permissions", "write-all"))
     granted = permissions.values() if isinstance(permissions, dict) else [permissions]
-    return (any(str(level).startswith("write") for level in granted)
-            or re.search(r"\bsecrets\b", f"{job} {workflow.get('env')}") is not None)
+    # GitHub reads `SECRETS` as `secrets`.
+    reads_a_secret = re.search(r"\bsecrets\b", f"{job} {workflow.get('env')}", re.IGNORECASE)
+    return any(str(level).startswith("write") for level in granted) or bool(reads_a_secret)
 
 
 def test_the_privileged_jobs_and_their_steps_are_these():
