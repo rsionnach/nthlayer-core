@@ -1117,7 +1117,7 @@ class Store(VerdictStore):
         while True:
             rows = self._get_conn().execute(f"{sql} LIMIT ?", (*params, fetch)).fetchall()
             found, unsendable = self._sendable(rows, derive=kind == EVENT_KIND_VERDICT)
-            if not unsendable or len(found) >= limit or len(rows) < fetch:
+            if len(found) >= limit or len(rows) < fetch:
                 _warn_unsendable(kind, unsendable)
                 return [record for _, record in (found if limit < 0 else found[:limit])]
             fetch *= 2
@@ -2607,10 +2607,8 @@ def unsendable_field(record: dict[str, Any]) -> tuple[str, str] | None:
 
 
 def child_value_problem(field: str, value: Any) -> str | None:
-    """Why ``value`` cannot go into a child verdict core builds, or None."""
-    unsendable = unsendable_field({field: value})
-    if unsendable is not None:
-        return unsendable[1]
+    """Why ``value``, which a response can carry (``unsendable_field``), nests
+    too deep to go into a child verdict core builds; None when it does not."""
     return _state_problem(value, what=field, limit=MAX_CHILD_VALUE_DEPTH)
 
 

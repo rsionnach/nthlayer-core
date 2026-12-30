@@ -227,7 +227,7 @@ class TestRecordIntake:
         body = resp.json()
         assert (resp.status_code, body["error"], body["envelope_version"]) == (
             400, "envelope_invalid", None)
-        assert body["detail"].startswith(attr)
+        assert body["detail"].startswith(attr) and body["detail"] != attr
         assert store.last_seq() == 0
 
 
@@ -422,6 +422,7 @@ class TestStoredRowsInLists:
             stuck = await client.get("/monitoring/stuck-action-requests")
         assert _unsendable_logs(logs) == [("verdict", ["s2"])]
         assert (stuck.status_code, [r["id"] for r in stuck.json()["stuck"]]) == (200, ["s1"])
+        assert "derived" not in stuck.json()["stuck"][0]  # the stored record, as ever
 
     @pytest.mark.parametrize("bad", STORED)
     async def test_a_verdict_whose_outcome_cannot_be_sent(self, client, store, bad):
@@ -468,6 +469,10 @@ class TestStoredRowsInLists:
         with store.write_transaction() as conn:
             conn.execute("UPDATE verdicts SET content = ? WHERE id = 'out-v1'",
                          (_with(_verdict("out-v1"), "x", _arrays(200_000)),))
+        with capture_logs() as logs:
+            store.query_verdicts()
+        ((kind, ids),) = _unsendable_logs(logs)
+        assert (kind, sorted(ids)) == ("verdict", ["out-v1", "v1"])
         resp = await client.get("/verdicts")
         assert (resp.status_code, [r["id"] for r in resp.json()]) == (200, ["v2"])
         with capture_logs() as logs:
@@ -525,6 +530,20 @@ class TestStoredRowsInLists:
             self, client, store, field, levels, status):
         store.put_verdict(_verdict("v1"))
         resp = await client.post("/verdicts/v1/outcome", json={field: json.loads(_arrays(levels))})
+        assert resp.status_code == status
+        if status == 422:
+            assert resp.json() == {"error": "invalid_json", "detail": {
+                "fields": [field], "message": f"{field} is nested deeper than 256 levels"}}
+            assert store.last_seq() == 1
+
+    @pytest.mark.parametrize(
+        "field", ["corrected_action", "reviewer", "reason", "source_system"])
+    @pytest.mark.parametrize(("levels", "status"), [(256, 200), (257, 422), (511, 422)])
+    async def test_an_override_takes_a_value_up_to_256_levels(
+            self, client, store, field, levels, status):
+        store.put_verdict(_verdict("v1"))
+        resp = await client.post(
+            "/verdicts/v1/override", json={**OVERRIDE, field: json.loads(_arrays(levels))})
         assert resp.status_code == status
         if status == 422:
             assert resp.json() == {"error": "invalid_json", "detail": {

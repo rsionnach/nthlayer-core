@@ -771,7 +771,21 @@ def _sendable_or_none(value):
     no response could carry it, or it nests too deep to build the child: a bad
     stored verdict must not make its child unreadable too, nor stop it being
     written [opensrm-68mwp]."""
-    return None if child_value_problem("value", value) else value
+    bad = unsendable_field({"value": value}) or child_value_problem("value", value)
+    return None if bad else value
+
+
+def _child_values_refusal(body: dict, fields: tuple[str, ...]) -> JSONResponse | None:
+    """422 for the first of ``fields``, which go into the child verdict this
+    body asks for, that the child could not be built from; else None."""
+    for field in fields:
+        problem = child_value_problem(field, body.get(field))
+        if problem is not None:
+            return JSONResponse(
+                {"error": "invalid_json", "detail": {"fields": [field], "message": problem}},
+                status_code=422,
+            )
+    return None
 
 
 async def post_verdict_outcome(request: Request) -> JSONResponse:
@@ -795,13 +809,9 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     if err:
         return err
 
-    for field in ("outcome_status", "resolution", "reasoning"):
-        problem = child_value_problem(field, body.get(field))
-        if problem is not None:
-            return JSONResponse(
-                {"error": "invalid_json", "detail": {"fields": [field], "message": problem}},
-                status_code=422,
-            )
+    err = _child_values_refusal(body, ("outcome_status", "resolution", "reasoning"))
+    if err:
+        return err
 
     child_id = body.get("id", f"out-{original_id}")
     try:
@@ -839,6 +849,11 @@ async def post_verdict_override(request: Request) -> JSONResponse:
     """
     verdict_id = request.path_params["verdict_id"]
     body, err = await _parse_json_body(request)
+    if err:
+        return err
+
+    err = _child_values_refusal(
+        body, ("corrected_action", "reviewer", "reason", "source_system"))
     if err:
         return err
 

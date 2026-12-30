@@ -418,6 +418,7 @@ class TestRefused:
         with pytest.raises(InvalidComponentState) as refused:
             store.put_component_state("mod", state)
         assert refused.value.code == "not_json"
+        assert str(refused.value) == "component state is nested deeper than 512 levels"
         assert store.get_component_state("mod") == {"kept": True, "component": "mod"}
 
     @pytest.mark.parametrize("state,code", [

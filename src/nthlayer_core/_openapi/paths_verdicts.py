@@ -808,7 +808,9 @@ PATHS: dict[str, dict] = {
                 "422": {
                     "description": (
                         "``invalid_json`` (malformed body, or a field no "
-                        "response could carry back, opensrm-68mwp), "
+                        "response could carry back, opensrm-68mwp, or that "
+                        "nests more than 256 levels and would go into the "
+                        "child), "
                         "``validation_error`` with a ``detail`` (override "
                         "event failed construction — bad timestamp, missing "
                         "required fields), or ``override_not_open`` with no "
