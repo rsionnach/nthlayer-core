@@ -1,33 +1,15 @@
-# Dependabot — dependency-bump automation. GitHub-native; no Mend.io
-# account required. Auto-merge for patch updates on external runtime
-# deps + patch/minor on dev deps is handled by
-# .github/workflows/dependabot-automerge.yml.
+# Dependabot: updates for the GitHub Actions the workflows use. A patch update
+# may merge by itself (.github/workflows/dependabot-automerge.yml; its rules for
+# Python packages are the other repos', and nothing here meets them).
+#
+# Python dependencies are NOT here: Dependabot cannot read nthlayer-common, a
+# path source outside this repo, and failed on every run. The weekly
+# .github/workflows/lock-refresh.yml updates uv.lock instead [opensrm-qr1w,
+# opensrm-fmyz4].
 version: 2
 
 updates:
-  - package-ecosystem: uv
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Dublin
-    labels:
-      - dependencies
-    groups:
-      nthlayer-ecosystem:
-        patterns:
-          - "nthlayer-*"
-        update-types:
-          - "patch"
-          - "minor"
-      dev-dependencies:
-        dependency-type: development
-        update-types:
-          - "patch"
-          - "minor"
-    open-pull-requests-limit: 10
-
+  # GitHub Actions used in workflows under .github/workflows/.
   - package-ecosystem: github-actions
     directory: /
     schedule:
