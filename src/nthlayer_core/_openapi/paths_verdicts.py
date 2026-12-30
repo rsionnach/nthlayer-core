@@ -160,7 +160,12 @@ PATHS: dict[str, dict] = {
                         "``relations``, reported as ``fields: [relations]`` "
                         "with a ``message``; or an outcome or reversal child, "
                         "reported as ``fields: [relations]`` or ``[type]``, "
-                        "opensrm-bjlu). The envelope path "
+                        "opensrm-bjlu; or a field no response could carry "
+                        "back, named in ``fields`` with a ``message``: it "
+                        "holds NaN or Infinity, text that is not valid "
+                        "Unicode (a lone surrogate), or objects and arrays "
+                        "that nest the record more than 512 levels deep, "
+                        "opensrm-68mwp). The envelope path "
                         "carries an ``envelope_version`` field on the error "
                         "body to let callers distinguish raw vs unwrapped."
                     ),
@@ -191,7 +196,10 @@ PATHS: dict[str, dict] = {
                 "filters. All filters are optional; with no filters the "
                 "store returns the most recent ``limit`` verdicts "
                 "(``order=asc`` returns the oldest). Time "
-                "filters use ISO-8601 timestamps."
+                "filters use ISO-8601 timestamps. A record an older core "
+                "stored that no JSON response can carry, or whose outcome in "
+                "effect none can, is left out, and the page is filled from "
+                "the records after it (opensrm-68mwp)."
             ),
             "operationId": "getVerdicts",
             "tags": ["verdicts"],
@@ -397,7 +405,9 @@ PATHS: dict[str, dict] = {
                 "Returns the ancestors of a verdict by walking the "
                 "``parent_ids`` chain upward via the lineage index. The "
                 "optional ``max_hops`` query parameter caps traversal "
-                "depth (0 = unlimited)."
+                "depth (0 = unlimited). A verdict an older core stored "
+                "that no JSON response can carry is left out "
+                "(opensrm-68mwp)."
             ),
             "operationId": "getVerdictAncestors",
             "tags": ["verdicts"],
@@ -462,7 +472,9 @@ PATHS: dict[str, dict] = {
             "description": (
                 "Returns the descendants of a verdict by walking the "
                 "lineage index downward (verdicts whose ``parent_ids`` "
-                "transitively include this id)."
+                "transitively include this id). A verdict an older core "
+                "stored that no JSON response can carry is left out "
+                "(opensrm-68mwp)."
             ),
             "operationId": "getVerdictDescendants",
             "tags": ["verdicts"],
@@ -614,7 +626,11 @@ PATHS: dict[str, dict] = {
                 "422": {
                     "description": (
                         "``invalid_json`` — request body is not a valid "
-                        "JSON object; or ``outcome_not_open`` with no "
+                        "JSON object, or has a field no response could carry "
+                        "back (NaN, Infinity, a lone surrogate, more than 512 "
+                        "levels; opensrm-68mwp) or that nests more than 256 "
+                        "levels and would go into the new verdict; or "
+                        "``outcome_not_open`` with no "
                         "``detail`` — the outcome in effect is not pending "
                         "(an override or another outcome is in effect), "
                         "nothing written (opensrm-c4f3)."
@@ -795,7 +811,10 @@ PATHS: dict[str, dict] = {
                 },
                 "422": {
                     "description": (
-                        "``invalid_json`` (malformed body), "
+                        "``invalid_json`` (malformed body, or a field no "
+                        "response could carry back, opensrm-68mwp, or that "
+                        "nests more than 256 levels and would go into the "
+                        "child), "
                         "``validation_error`` with a ``detail`` (override "
                         "event failed construction — bad timestamp, missing "
                         "required fields), or ``override_not_open`` with no "

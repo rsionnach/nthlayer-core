@@ -357,8 +357,14 @@ COMPONENT_STATE_RESERVED_KEY = "component"
 # limit decided: on Python 3.11 a body about 1,000 levels deep was refused
 # while 3.12 accepted 8,000, and one just under 3.11's limit was stored but
 # could not be read back. 512 is far below where any supported Python
-# fails to encode or decode, and far above any worker's state.
+# fails to encode or decode, and far above any worker's state. A record's
+# limit too (unsendable_field).
 MAX_COMPONENT_STATE_DEPTH = 512
+
+# The deepest value core copies into a child verdict it builds. Common's
+# to_dict recurses more than once per level, so it gives out at about 480
+# levels, before MAX_COMPONENT_STATE_DEPTH does.
+MAX_CHILD_VALUE_DEPTH = 256
 
 # query_verdicts' order -> SQL direction [opensrm-6imd]. The SQL keyword
 # comes from this fixed map, never from caller input.
@@ -784,11 +790,15 @@ class Store(VerdictStore):
         sqlite_sequence exists once any AUTOINCREMENT table does; core's
         suppressions table has always been one, so every store core wrote
         has it. The guard is for a database that has none, read before the
-        events table exists (the migrating transaction's own commit)."""
+        events table exists (the migrating transaction's own commit). Any
+        other error ("database is locked", an I/O error) is raised: a
+        follower reads 0 as a store that was replaced [opensrm-ja4ai]."""
         try:
             row = conn.execute(
                 "SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as error:
+            if "no such table" not in str(error):
+                raise
             return 0
         return 0 if row is None else row[0]
 
@@ -1036,7 +1046,6 @@ class Store(VerdictStore):
         direction = _ORDER_SQL.get(order) if isinstance(order, str) else None
         if direction is None:
             raise ValueError(f"order must be one of {sorted(_ORDER_SQL)}, got {order!r}")
-        conn = self._get_conn()
         clauses: list[str] = []
         params: list[Any] = []
 
@@ -1054,20 +1063,18 @@ class Store(VerdictStore):
             params.append(self._normalise_timestamp(created_before))
 
         where = " AND ".join(clauses) if clauses else "1=1"
-        sql = (
-            f"SELECT content FROM verdicts WHERE {where} "
-            f"ORDER BY created_at {direction}, id {direction} LIMIT ?"
+        return self._sendable_page(
+            EVENT_KIND_VERDICT,
+            f"SELECT id, content FROM verdicts WHERE {where} "
+            f"ORDER BY created_at {direction}, id {direction}",
+            params, limit,
         )
-        params.append(limit)
-
-        rows = conn.execute(sql, params).fetchall()
-        return self._with_derived([json.loads(r["content"]) for r in rows])
 
     def ancestors_of(self, verdict_id: str, max_hops: int | None = None) -> list[dict[str, Any]]:
         conn = self._get_conn()
         if max_hops is not None:
             rows = conn.execute(
-                """SELECT v.content FROM lineage l
+                """SELECT v.id, v.content FROM lineage l
                    JOIN verdicts v ON v.id = l.ancestor_id
                    WHERE l.descendant_id = ? AND l.hop_distance <= ?
                    ORDER BY l.hop_distance""",
@@ -1075,28 +1082,91 @@ class Store(VerdictStore):
             ).fetchall()
         else:
             rows = conn.execute(
-                """SELECT v.content FROM lineage l
+                """SELECT v.id, v.content FROM lineage l
                    JOIN verdicts v ON v.id = l.ancestor_id
                    WHERE l.descendant_id = ?
                    ORDER BY l.hop_distance""",
                 (verdict_id,),
             ).fetchall()
-        return self._with_derived([json.loads(r["content"]) for r in rows])
+        return self._sendable_verdicts(rows)
 
     def descendants_of(self, verdict_id: str) -> list[dict[str, Any]]:
         conn = self._get_conn()
         rows = conn.execute(
-            """SELECT v.content FROM lineage l
+            """SELECT v.id, v.content FROM lineage l
                JOIN verdicts v ON v.id = l.descendant_id
                WHERE l.ancestor_id = ?
                ORDER BY l.hop_distance""",
             (verdict_id,),
         ).fetchall()
-        return self._with_derived([json.loads(r["content"]) for r in rows])
+        return self._sendable_verdicts(rows)
+
+    # -- Lists leave out what no response can carry [opensrm-68mwp] --
+
+    def _sendable_page(
+        self, kind: str, sql: str, params: list[Any], limit: int,
+    ) -> list[dict[str, Any]]:
+        """The first ``limit`` sendable records of ``sql``, which has no LIMIT.
+
+        A record that cannot be sent is left out and the page filled from
+        what follows it, by reading again from the start with twice the LIMIT:
+        readers take a page shorter than ``limit`` as the last one (learn and
+        Bench page GET /verdicts that way). A negative ``limit`` is SQLite's:
+        no limit.
+        """
+        fetch = limit
+        while True:
+            rows = self._get_conn().execute(f"{sql} LIMIT ?", (*params, fetch)).fetchall()
+            found, unsendable = self._sendable(rows, derive=kind == EVENT_KIND_VERDICT)
+            if len(found) >= limit or len(rows) < fetch:
+                _warn_unsendable(kind, unsendable)
+                return [record for _, record in (found if limit < 0 else found[:limit])]
+            fetch *= 2
+
+    def _sendable_verdicts(
+        self, rows: list[sqlite3.Row], *, derive: bool = True,
+    ) -> list[dict[str, Any]]:
+        found, unsendable = self._sendable(rows, derive=derive)
+        _warn_unsendable(EVENT_KIND_VERDICT, unsendable)
+        return [record for _, record in found]
+
+    def _sendable(
+        self, rows: list[sqlite3.Row], *, derive: bool,
+    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str]]:
+        """The records of ``rows`` (``id``, ``content``), each beside its row's
+        id, and the ids of those that no JSON response could carry. A core
+        before the intake check stored such records.
+
+        With ``derive`` they are verdicts, judged as reads return them: with
+        the outcome in effect, not the stored one it replaces.
+        """
+        unsendable: list[str] = []
+        loaded: list[tuple[sqlite3.Row, dict[str, Any]]] = []
+        for row in rows:
+            try:
+                loaded.append((row, json.loads(row["content"])))
+            except RecursionError:
+                unsendable.append(row["id"])
+        unreadable_outcome: set[str] = set()
+        if derive:
+            self._with_derived([record for _, record in loaded], unreadable_outcome)
+        found: list[tuple[str, dict[str, Any]]] = []
+        for row, record in loaded:
+            # The row's text is not all of a verdict whose outcome came from a
+            # child, so _suspect cannot clear that one.
+            overlaid = derive and record["derived"]["outcome_in_effect_id"] is not None
+            check = overlaid or _suspect(row["content"])
+            if row["id"] in unreadable_outcome or (check and unsendable_field(record)):
+                unsendable.append(row["id"])
+            else:
+                found.append((row["id"], record))
+        return found, unsendable
 
     # -- Derived outcome state [opensrm-5lo1] --
 
-    def _with_derived(self, verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _with_derived(
+        self, verdicts: list[dict[str, Any]], unreadable_outcome: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Overlay each verdict's outcome in effect and add its ``derived`` block.
 
         verdict-wire-shape.md decision 2: an outcome is a child, never a
@@ -1126,6 +1196,10 @@ class Store(VerdictStore):
         stored rows are only read: each verdict, and each child content row
         (one per target it resolves), is a fresh ``json.loads``, so no two
         returned dicts share an outcome object.
+
+        With ``unreadable_outcome``, a verdict with an outcome child nested too
+        deep to read has its id added there, for the caller to leave out: its
+        outcome in effect cannot be told. Without, that raises RecursionError.
         """
         ids = sorted({v["id"] for v in verdicts if isinstance(v.get("id"), str)})
         reversed_ids: set[str] = set()
@@ -1163,11 +1237,18 @@ class Store(VerdictStore):
                 (id_list, id_list),
             ).fetchall()
             for row in rows:
+                try:
+                    child = json.loads(row["content"])
+                except RecursionError:
+                    if unreadable_outcome is None:
+                        raise
+                    unreadable_outcome.add(row["target_id"])
+                    continue
                 # Keyed by child id. NOT EXISTS keeps the two branches
                 # disjoint today; the key keeps a child counted once anyway.
                 candidates.setdefault(row["target_id"], {})[row["child_id"]] = (
                     row["received"],
-                    json.loads(row["content"]),
+                    child,
                 )
 
         for verdict in verdicts:
@@ -1457,7 +1538,6 @@ class Store(VerdictStore):
         kind: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        conn = self._get_conn()
         clauses: list[str] = []
         params: list[Any] = []
 
@@ -1469,11 +1549,11 @@ class Store(VerdictStore):
             params.append(kind)
 
         where = " AND ".join(clauses) if clauses else "1=1"
-        sql = f"SELECT content FROM assessments WHERE {where} ORDER BY created_at DESC LIMIT ?"
-        params.append(limit)
-
-        rows = conn.execute(sql, params).fetchall()
-        return [json.loads(r["content"]) for r in rows]
+        return self._sendable_page(
+            EVENT_KIND_ASSESSMENT,
+            f"SELECT id, content FROM assessments WHERE {where} ORDER BY created_at DESC",
+            params, limit,
+        )
 
     # -- Deploy and config changes (opensrm-l6qh.2) --
 
@@ -1726,9 +1806,11 @@ class Store(VerdictStore):
     def feed_records(self, rows: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
         """The record each of ``rows`` (from events_after) names, as get_verdict,
         get_assessment or get_case returns it now, not as it was at that seq;
-        None for one that is gone, or of a kind this core does not know (a
-        newer one wrote it, then was rolled back). One batch of queries per
-        kind [opensrm-ppv4y]."""
+        None for one that is gone, of a kind this core does not know (a newer
+        one wrote it, then was rolled back), or that no JSON response could
+        carry, which would otherwise fail every page that holds it and stop a
+        follower there for good. One batch of queries per kind
+        [opensrm-ppv4y]."""
         tables = {EVENT_KIND_VERDICT: "verdicts", EVENT_KIND_ASSESSMENT: "assessments",
                   EVENT_KIND_CASE: "cases"}
         ids: dict[str, list[str]] = {}
@@ -1736,19 +1818,24 @@ class Store(VerdictStore):
             if row["kind"] in tables:
                 ids.setdefault(row["kind"], []).append(row["id"])
         found: dict[tuple[str, str], dict[str, Any]] = {}
+        unsendable: set[tuple[str, str]] = set()
         for kind, wanted in ids.items():
             stored = self._get_conn().execute(
                 f"SELECT * FROM {tables[kind]} WHERE id IN (SELECT value FROM json_each(?))",
                 (json.dumps(wanted),),
             ).fetchall()
             if kind == EVENT_KIND_CASE:
-                records = [self._apply_effective_state(dict(r)) for r in stored]
+                records = [(r["id"], self._apply_effective_state(dict(r))) for r in stored]
             else:
-                records = [json.loads(r["content"]) for r in stored]
-                if kind == EVENT_KIND_VERDICT:
-                    records = self._with_derived(records)
-            found.update(((kind, r["id"]), record)
-                         for r, record in zip(stored, records, strict=True))
+                records, left_out = self._sendable(stored, derive=kind == EVENT_KIND_VERDICT)
+                unsendable.update((kind, record_id) for record_id in left_out)
+            # By the row's id, as the feed names it: a record's own can be a
+            # number (POST /outcome keeps the id it is sent).
+            found.update(((kind, record_id), record) for record_id, record in records)
+        for row in rows:
+            if (row["kind"], row["id"]) in unsendable:
+                _log.warning("core_feed_record_unsendable",
+                             seq=row["seq"], kind=row["kind"], id=row["id"])
         return [found.get((row["kind"], row["id"])) for row in rows]
 
     def last_seq(self) -> int:
@@ -1907,7 +1994,7 @@ class Store(VerdictStore):
             (datetime.now(timezone.utc) - timedelta(seconds=threshold_seconds)).isoformat())
         conn = self._get_conn()
         rows = conn.execute(
-            """SELECT v.content FROM verdicts v
+            """SELECT v.id, v.content FROM verdicts v
                WHERE v.type = 'action_request'
                AND v.created_at <= ?
                AND NOT EXISTS (
@@ -1915,7 +2002,7 @@ class Store(VerdictStore):
                )""",
             (cutoff,),
         ).fetchall()
-        return [json.loads(r["content"]) for r in rows]
+        return self._sendable_verdicts(rows, derive=False)
 
     # -- Suppression operations --
 
@@ -2008,7 +2095,7 @@ class Store(VerdictStore):
                 f"component state must not have a top-level "
                 f"'{COMPONENT_STATE_RESERVED_KEY}' key: the read adds it",
             )
-        problem = _state_problem(state)
+        problem = _structure_problem(state)
         if problem is not None:
             raise InvalidComponentState("not_json", problem)
         try:
@@ -2457,24 +2544,90 @@ def _insert_relation(conn: sqlite3.Connection, source_id: str, relation: Relatio
     )
 
 
-def _state_problem(value: Any) -> str | None:
-    """Why a state could not be stored and read back, or None. Walks with a
-    list, not by recursion, and stops at MAX_COMPONENT_STATE_DEPTH, so
-    neither the walk nor the interpreter's recursion limit (which differs
-    between Python versions) decides what is accepted. A structure that
-    contains itself, which only a Python caller can build, is deeper than
-    any limit and is refused the same way."""
-    pending: list[tuple[Any, int]] = [(value, 1)]
+def _structure_problem(
+    value: Any,
+    *,
+    what: str = "component state",
+    level: int = 1,
+    limit: int = MAX_COMPONENT_STATE_DEPTH,
+) -> str | None:
+    """Why ``what`` could not be stored and read back, or None. ``level`` is
+    how deep ``value`` itself is. Walks with a list, not by recursion, and
+    stops at ``limit``, so neither the walk nor the interpreter's recursion
+    limit (which differs between Python versions) decides what is accepted.
+    A structure that contains itself, which only a Python caller can build,
+    is deeper than any limit and is refused the same way."""
+    pending: list[tuple[Any, int]] = [(value, level)]
     while pending:
         item, depth = pending.pop()
         if not isinstance(item, (dict, list, tuple)):
             continue
-        if depth > MAX_COMPONENT_STATE_DEPTH:
-            return f"component state is nested deeper than {MAX_COMPONENT_STATE_DEPTH} levels"
+        if depth > limit:
+            return f"{what} is nested deeper than {limit} levels"
         if isinstance(item, dict):
             if not all(isinstance(key, str) for key in item):
-                return "component state keys must be strings"
+                return f"{what} keys must be strings"
             pending.extend((child, depth + 1) for child in item.values())
         else:
             pending.extend((child, depth + 1) for child in item)
     return None
+
+
+def unsendable_field(record: dict[str, Any]) -> tuple[str, str] | None:
+    """The first field of ``record`` that no JSON response could carry, and
+    why; None when there is none [opensrm-68mwp].
+
+    Python's parser accepts three things JSONResponse then fails on: NaN and
+    the infinities (1e999 reads as one), a lone surrogate, and nesting past
+    the recursion limit. Core refuses them at intake, at the depth a component
+    state may have (the record itself is level 1). The field is named in a
+    form a response can carry.
+    """
+    try:
+        text = json.dumps(record, allow_nan=False, ensure_ascii=False)
+        text.encode("utf-8")
+        # A bracket for every level, so few brackets are few levels. Almost
+        # every record ends here, spared the walk over its values.
+        if text.count("{") + text.count("[") <= MAX_COMPONENT_STATE_DEPTH:
+            return None
+    except (ValueError, RecursionError):
+        pass  # the walk below finds the field
+    for field, value in record.items():
+        name = field.encode("utf-8", "backslashreplace").decode("utf-8")
+        if name != field:
+            return name, f"{name}: the field's name is not valid Unicode"
+        problem = _structure_problem(value, what=field, level=2)
+        if problem is None:
+            try:
+                json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+            except UnicodeEncodeError:
+                problem = f"{field}: not valid Unicode"
+            except ValueError:
+                problem = f"{field}: holds NaN or Infinity, which JSON has no form for"
+        if problem is not None:
+            return field, problem
+    return None
+
+
+def child_value_problem(field: str, value: Any) -> str | None:
+    """Why ``value``, which a response can carry (``unsendable_field``), nests
+    too deep to go into a child verdict core builds; None when it does not."""
+    return _structure_problem(value, what=field, limit=MAX_CHILD_VALUE_DEPTH)
+
+
+def _suspect(content: str) -> bool:
+    """Whether a stored record's text could hold what no response can carry,
+    which spares almost every row ``unsendable_field``. json.dumps wrote it,
+    so NaN, Infinity and a surrogate's escape are in it literally, and it has
+    a bracket for every level.
+    """
+    return (
+        "NaN" in content or "Infinity" in content or "\\ud" in content
+        or content.count("{") + content.count("[") > MAX_COMPONENT_STATE_DEPTH
+    )
+
+
+def _warn_unsendable(kind: str, ids: list[str]) -> None:
+    """One line per read, however many it left out: the first ten ids."""
+    if ids:
+        _log.warning("core_records_unsendable", kind=kind, count=len(ids), ids=ids[:10])

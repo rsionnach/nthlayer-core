@@ -732,7 +732,8 @@ PATHS: dict[str, dict] = {
                 "action_request verdicts older than the threshold (default 60 "
                 "seconds, override via ?threshold=) that still have no "
                 "corresponding case. A non-empty list signals a silent failure "
-                "in case creation."
+                "in case creation. A verdict an older core stored that no JSON "
+                "response can carry is left out (opensrm-68mwp)."
             ),
             "operationId": "getStuckActionRequests",
             "tags": ["monitoring"],
