@@ -367,7 +367,11 @@ PATHS: dict[str, dict] = {
                     "name": "state",
                     "in": "query",
                     "required": False,
-                    "description": "Filter by case state (pending, leased, resolved).",
+                    "description": (
+                        "Filter by case state (pending, leased, resolved), "
+                        "as the cases returned give it: one whose lease has "
+                        "expired is pending (opensrm-r544r)."
+                    ),
                     "schema": {
                         "type": "string",
                         "enum": ["pending", "leased", "resolved"],

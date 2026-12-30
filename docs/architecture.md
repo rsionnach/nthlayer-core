@@ -222,7 +222,7 @@ Expiry is core's clock plus the TTL, never a caller's timestamp.
 | Method | Path | Response |
 |--------|------|----------|
 | `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) or case_invalid (priority, service, briefing or blast_radius sent and not a string, or has_active_incident sent and not a boolean [opensrm-eq8w, opensrm-h45f]; or a field no response could carry, see above) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident (a null priority is derived). |
-| `GET` | `/cases` | list; query params: `state`, `priority`, `service`, `limit` (default 100). |
+| `GET` | `/cases` | list; query params: `state` (as the cases read: one whose lease expired is pending, not leased [opensrm-r544r]), `priority`, `service`, `limit` (default 100). |
 | `GET` | `/cases/{case_id}` | dict \| 404 not_found; expired leases show state=pending. |
 | `PUT` | `/cases/{case_id}/lease` | 200 `{leased, holder}` \| 409 lease_conflict \| 422 expires_at in past or missing \| 404 not_found. `expires_at` is stored and compared as UTC text from 1.10.0 (before, an offset west of UTC read as expired and the case was granted twice) [opensrm-s85o]. |
 | `DELETE` | `/cases/{case_id}/lease` | 200 `{released}` \| 404 not_found. |
@@ -368,8 +368,8 @@ database's first open.
 - Transitive lineage closure computed at write time via `INSERT OR
   IGNORE` — fast ancestor/descendant queries.
 - Expired leases revert to pending in the presentation layer
-  (`_apply_effective_state`) — no DB write, avoids a background sweep
-  process.
+  (`_apply_effective_state`, and the same rule in `query_cases`'s `state`
+  filter) — no DB write, avoids a background sweep process.
 - Retention: a verdict is only pruned when old AND no kept verdict
   reaches it. The kept set (`_mark_kept_verdicts`, a fixpoint over a
   temp table) starts with the verdicts inside the window and those a case

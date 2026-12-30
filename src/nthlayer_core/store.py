@@ -1851,14 +1851,16 @@ class Store(VerdictStore):
         return self._apply_effective_state(result)
 
     @staticmethod
-    def _apply_effective_state(case: dict[str, Any]) -> dict[str, Any]:
-        """Compute effective state: expired leases revert to pending."""
-        if case["state"] == "leased" and case.get("lease_expires_at"):
+    def _apply_effective_state(case: dict[str, Any], *, now: str | None = None) -> dict[str, Any]:
+        """Compute effective state: expired leases revert to pending. ``now``
+        is a ``_now_key`` reading; query_cases passes the one it filtered by,
+        and its filter is this same rule."""
+        if case["state"] == "leased" and case["lease_expires_at"] is not None:
             # Both sides utc_key text [opensrm-s85o]: acquire_lease keys the
             # column and 1.10.0 re-keyed rows written before it. now is keyed
             # too: a bare isoformat() drops the microseconds on a whole
             # second, and "…00+00:00" sorts before "…00.000000+00:00".
-            if case["lease_expires_at"] <= _now_key():
+            if case["lease_expires_at"] <= (now or _now_key()):
                 case["state"] = "pending"
                 case["lease_holder"] = None
                 case["lease_expires_at"] = None
@@ -1873,13 +1875,21 @@ class Store(VerdictStore):
         service: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        """Cases by priority, oldest first. ``state`` is the effective one, as
+        the rows give it: a case whose lease expired is pending, not leased
+        [opensrm-r544r]."""
         conn = self._get_conn()
+        now = _now_key()
         clauses: list[str] = []
         params: list[Any] = []
 
         if state is not None:
-            clauses.append("state = ?")
-            params.append(state)
+            # The first clause adds nothing to the second but idx_cases_state:
+            # a stored state is the effective one, or leased.
+            clauses.append(
+                "state IN (?, 'leased') AND CASE WHEN state = 'leased' "
+                "AND lease_expires_at <= ? THEN 'pending' ELSE state END = ?")
+            params.extend((state, now, state))
         if priority is not None:
             clauses.append("priority = ?")
             params.append(priority)
@@ -1892,7 +1902,7 @@ class Store(VerdictStore):
         params.append(limit)
 
         rows = conn.execute(sql, params).fetchall()
-        return [self._apply_effective_state(dict(r)) for r in rows]
+        return [self._apply_effective_state(dict(r), now=now) for r in rows]
 
     # -- Change freeze operations --
 
