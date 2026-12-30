@@ -6,6 +6,19 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.7.1](https://github.com/rsionnach/nthlayer-core/compare/v5.7.0...v5.7.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* a database error is not last_seq 0 [opensrm-ja4ai] ([e5f7fb8](https://github.com/rsionnach/nthlayer-core/commit/e5f7fb8d5e5c5314d76b5f86494324c2311cca9e))
+* one unsendable record never breaks a read [opensrm-9jk3v] ([55625f8](https://github.com/rsionnach/nthlayer-core/commit/55625f83d59232a98be5c5e935b609fc499c3acd))
+
+
+### Documentation
+
+* fold in the advisory reads' notes [opensrm-9jk3v] ([d303f36](https://github.com/rsionnach/nthlayer-core/commit/d303f36223361a5141642237bf24ff22b57f6e42))
+
 ## [5.7.0](https://github.com/rsionnach/nthlayer-core/compare/v5.6.5...v5.7.0) (2026-12-28)
 
 
