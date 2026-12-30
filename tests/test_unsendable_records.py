@@ -186,6 +186,30 @@ class TestRecordIntake:
                            _with(_snapshot("a1"), r"x\ud800", "1"))
         assert (resp.status_code, resp.json()["detail"]["fields"]) == (422, ["x\\ud800"])
 
+    @pytest.mark.parametrize("levels", [900, 5000, 9000, 200_000])
+    async def test_any_depth_past_the_limit_is_422(self, client, store, levels):
+        """Whether Python's parser gives up first (invalid_json) or core's
+        limit does depends on the Python version; neither is a 500."""
+        resp = await _send(client, "POST", "/assessments",
+                           _with(_snapshot("a1"), "data", _arrays(levels)))
+        assert resp.status_code == 422
+        assert resp.json()["error"] in ("assessment_invalid", "invalid_json")
+        assert store.last_seq() == 0
+
+    @pytest.mark.parametrize(("value", "why"), [
+        pytest.param(r'{"x": "\ud800"}', "details: not valid Unicode", id="lone-surrogate"),
+        pytest.param(_objects(MAX_DEPTH), "details is nested deeper than 512 levels",
+                     id="too-deep"),
+    ])
+    async def test_a_change_says_the_field_and_why(self, client, value, why):
+        """common's parse_change refuses NaN itself; these two reach core's check."""
+        change = {"id": "c1", "service": "checkout", "environment": "prod",
+                  "change_type": "deploy", "occurred_at": T0.isoformat()}
+        resp = await _send(client, "POST", "/changes", _with(change, "details", value))
+        assert (resp.status_code, resp.json()) == (422, {
+            "error": "change_invalid", "envelope_version": None,
+            "detail": {"field": "details", "message": why}})
+
     async def test_an_envelope_source_that_is_not_unicode_is_still_counted(self, client):
         """The source is not stored in the record, only counted for a body
         common's from_dict refuses. A bad one must not cost the write."""
@@ -204,8 +228,8 @@ class TestCaseIntake:
     async def test_text_that_is_not_unicode_is_case_invalid(self, client, field):
         resp = await _send(client, "POST", "/cases", _with(_case("c1"), field, r'"\ud800"'))
         body = resp.json()
-        assert (resp.status_code, body["error"], body["detail"]["fields"]) == (
-            422, "case_invalid", [field])
+        assert (resp.status_code, body) == (422, {"error": "case_invalid", "detail": {
+            "fields": [field], "message": f"{field}: not valid Unicode"}})
         assert (await client.get("/cases")).json() == []
 
     async def test_one_with_an_emoji_is_stored(self, client):
@@ -251,6 +275,7 @@ class TestEveryOtherBody:
         body = resp.json()
         assert (resp.status_code, body["error"], body["detail"]["fields"]) == (
             422, "invalid_json", [field])
+        assert body["detail"]["message"].startswith(field)
         assert store.last_seq() == 2  # nothing past the two rows above
         for read in ("/verdicts", "/cases", "/heartbeats", "/change-freezes", "/suppressions"):
             assert (await client.get(read)).status_code == 200
@@ -333,12 +358,45 @@ class TestStoredRowsInLists:
             assert len((await client.get("/assessments")).json()) == 1
         assert _unsendable_logs(logs) == []
 
+    async def test_one_warning_however_many_naming_ten(self, client, store):
+        for i in range(12):
+            store.put_assessment(_snapshot(f"a{i:02}", at=_at(-i), x=float("nan")))
+        with capture_logs() as logs:
+            assert (await client.get("/assessments")).json() == []
+        (line,) = [e for e in logs if e["event"] == "core_records_unsendable"]
+        assert (line["count"], line["ids"]) == (12, [f"a{i:02}" for i in range(10)])
+
+    async def test_lists_with_nothing_to_leave_out_do_not_warn(self, client, store):
+        store.put_verdict(_verdict("root"))
+        store.put_verdict(_verdict("leaf", parent_ids=["root"], type="action_request"))
+        with capture_logs() as logs:
+            assert len((await client.get("/verdicts/leaf/ancestors")).json()) == 1
+            assert (await client.get("/monitoring/stuck-action-requests")).status_code == 200
+        assert _unsendable_logs(logs) == []
+
+    async def test_filters_combine(self, client, store):
+        store.put_assessment(_snapshot("a1"))
+        store.put_assessment(_snapshot("a2", kind="slo_status"))
+        store.put_assessment(_snapshot("a3", service="search"))
+        resp = await client.get("/assessments?service=checkout&kind=correlation_snapshot")
+        assert [r["id"] for r in resp.json()] == ["a1"]
+
+    @pytest.mark.parametrize("path", ["/verdicts", "/assessments"])
+    async def test_a_page_is_100_by_default(self, client, store, path):
+        put, record = ((store.put_verdict, _verdict) if path == "/verdicts"
+                       else (store.put_assessment, _snapshot))
+        for i in range(101):
+            put(record(f"r{i}", at=_at(i)))
+        assert len((await client.get(path)).json()) == 100
+
     @pytest.mark.parametrize("bad", STORED)
     async def test_lineage_and_stuck_requests(self, client, store, bad):
         store.put_verdict(_verdict("root", at=_at(1)))
         store.put_verdict(_verdict("mid", at=_at(2), parent_ids=["root"], x=bad))
         store.put_verdict(_verdict("leaf", at=_at(3), parent_ids=["mid"]))
-        up = await client.get("/verdicts/leaf/ancestors")
+        with capture_logs() as logs:
+            up = await client.get("/verdicts/leaf/ancestors")
+        assert _unsendable_logs(logs) == [("verdict", ["mid"])]
         assert (up.status_code, [r["id"] for r in up.json()]) == (200, ["root"])
         up = await client.get("/verdicts/leaf/ancestors?max_hops=1")
         assert (up.status_code, up.json()) == (200, [])
@@ -347,7 +405,9 @@ class TestStoredRowsInLists:
         old = datetime(2026, 1, 1, tzinfo=timezone.utc)
         store.put_verdict(_verdict("s1", at=old, type="action_request"))
         store.put_verdict(_verdict("s2", at=old, type="action_request", x=bad))
-        stuck = await client.get("/monitoring/stuck-action-requests")
+        with capture_logs() as logs:
+            stuck = await client.get("/monitoring/stuck-action-requests")
+        assert _unsendable_logs(logs) == [("verdict", ["s2"])]
         assert (stuck.status_code, [r["id"] for r in stuck.json()["stuck"]]) == (200, ["s1"])
 
     @pytest.mark.parametrize("bad", STORED)
@@ -397,7 +457,10 @@ class TestStoredRowsInLists:
                          (_with(_verdict("out-v1"), "x", _arrays(200_000)),))
         resp = await client.get("/verdicts")
         assert (resp.status_code, [r["id"] for r in resp.json()]) == (200, ["v2"])
-        assert (await client.get("/verdicts/v1")).status_code == 500
+        with capture_logs() as logs:
+            assert (await client.get("/verdicts/v1")).status_code == 500
+        assert [(e["handler"], e["exc_type"]) for e in logs
+                if e["event"] == "core_store_error"] == [("get_verdict", "RecursionError")]
 
 
 class TestStoredRowsById:
@@ -411,7 +474,20 @@ class TestStoredRowsById:
                 if e["event"] == "core_store_error"] == [("get_verdict", "v1")]
 
 
+    async def test_an_unknown_verdict_is_404(self, client):
+        resp = await client.get("/verdicts/nope")
+        assert (resp.status_code, resp.json()) == (
+            404, {"error": "not_found", "detail": {"id": "nope"}})
+
+
 class TestStoredRowsInTheFeed:
+    async def test_a_page_of_one_and_the_default_page(self, client, store):
+        for i in range(101):
+            store.put_assessment(_snapshot(f"a{i}"))
+        one = (await client.get("/events?include=record&limit=1")).json()
+        assert ([r["record"]["id"] for r in one["events"]], one["next"]) == (["a0"], 1)
+        assert len((await client.get("/events?include=record")).json()["events"]) == 100
+
     @pytest.mark.parametrize("bad", STORED)
     async def test_the_row_stays_and_its_record_is_null(self, client, store, bad):
         store.put_assessment(_snapshot("a1", data={"x": bad}))
