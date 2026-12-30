@@ -22,6 +22,11 @@ INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 STRUCTURES = [[], [1], {}, {"ms": 5}]
 TOO_BIG = [INT_MAX + 1, INT_MIN - 1, 10**30]
 COLUMNS = ["service", "pipeline_latency_ms", "chain_depth"]
+UNSTORABLE = ([(v, "must not be an object or array") for v in STRUCTURES]
+              + [(v, "is an integer beyond 64 bits") for v in TOO_BIG])
+assert STRUCTURES
+assert TOO_BIG
+assert UNSTORABLE
 
 
 @pytest.fixture
@@ -161,10 +166,7 @@ class TestPostOutcome:
         assert resp.status_code == 201
         assert (await client.get("/verdicts/out-v1")).json()["pipeline_latency_ms"] == value
 
-    @pytest.mark.parametrize(("value", "why"), [
-        *[(v, "must not be an object or array") for v in STRUCTURES],
-        *[(v, "is an integer beyond 64 bits") for v in TOO_BIG],
-    ])
+    @pytest.mark.parametrize(("value", "why"), UNSTORABLE)
     async def test_an_id_the_row_cannot_take_is_refused(self, client, store, value, why):
         store.put_verdict(_verdict())
         resp = await client.post("/verdicts/v1/outcome", json={"id": value})

@@ -380,7 +380,7 @@ class TestCases:
         assert store.acquire_lease("lapsed", "op", (now - timedelta(minutes=1)).isoformat())
         assert store.resolve_case("done", "vrd-resolution")
 
-    @pytest.mark.parametrize("state", list(_BY_STATE))
+    @pytest.mark.parametrize("state", [None, "pending", "leased", "resolved", "other"])
     def test_a_state_filter_finds_the_state_a_read_gives(self, store, state):
         """A case whose lease lapsed reads as pending, so pending finds it."""
         self._one_case_per_state(store)
