@@ -98,11 +98,14 @@ One such record used to fail every list and feed page that held it.
   follows them: learn and Bench read a page shorter than `limit` as the last.
   A verdict is judged as reads return it, so one whose outcome in effect cannot
   be sent is left out too, and one whose bad outcome was replaced is not. A new
-  outcome or override child copies no such value from its verdict. `GET /events?include=record` keeps the row with `record` null
+  outcome or override child copies no such value from its verdict, nor one
+  nested past 256 levels, which is too deep to build the child from.
+  `GET /events?include=record` keeps the row with `record` null
   (`core_feed_record_unsendable`). By id, core tries, and answers its own 500
   `internal_error` when it cannot.
-- *Heartbeats and change freezes* already stored that way still fail their
-  list: leaving an active freeze out would read as no freeze.
+- *Heartbeats, change freezes and changes* already stored that way still fail
+  their list: leaving an active freeze out would read as no freeze, and
+  leaving a change out would shift every later page of an offset.
 
 ### Verdicts (immutable — no PUT/PATCH)
 
@@ -113,7 +116,7 @@ One such record used to fail every list and feed page that held it.
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
-| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate \| 422 `outcome_not_open` (outcome in effect not pending, opensrm-c4f3). |
+| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate \| 422 `outcome_not_open` (outcome in effect not pending, opensrm-c4f3) \| 422 `invalid_json` (a value nested past 256 levels, or one no response could carry, see above). |
 | `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `override_not_open` (outcome in effect not pending; no `detail`; logged as `override_blocked_by_status`; opensrm-921s, opensrm-j6n1) \| 422 `validation_error` (schema failure, with `detail`) \| 422 `invalid_json` (body not valid JSON or not an object, with `detail`). |
 
 The `outcome_resolution` child is common's `to_dict` of a `Verdict`

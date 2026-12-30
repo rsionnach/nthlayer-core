@@ -81,6 +81,7 @@ from nthlayer_core.store import (
     InvalidComponentState,
     Noncanonical,
     Store,
+    child_value_problem,
     parse_relations,
     unsendable_field,
     utc_key,
@@ -767,9 +768,10 @@ def _outcome_resolution(verdict: dict) -> str | None:
 
 def _sendable_or_none(value):
     """``value`` copied from a stored verdict into a new child, or None when
-    no response could carry it: a verdict an older core stored must not make
-    its child unreadable too [opensrm-68mwp]."""
-    return None if unsendable_field({"value": value}) else value
+    no response could carry it, or it nests too deep to build the child: a bad
+    stored verdict must not make its child unreadable too, nor stop it being
+    written [opensrm-68mwp]."""
+    return None if child_value_problem("value", value) else value
 
 
 async def post_verdict_outcome(request: Request) -> JSONResponse:
@@ -792,6 +794,14 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     body, err = await _parse_json_body(request)
     if err:
         return err
+
+    for field in ("outcome_status", "resolution", "reasoning"):
+        problem = child_value_problem(field, body.get(field))
+        if problem is not None:
+            return JSONResponse(
+                {"error": "invalid_json", "detail": {"fields": [field], "message": problem}},
+                status_code=422,
+            )
 
     child_id = body.get("id", f"out-{original_id}")
     try:

@@ -361,6 +361,11 @@ COMPONENT_STATE_RESERVED_KEY = "component"
 # limit too (unsendable_field).
 MAX_COMPONENT_STATE_DEPTH = 512
 
+# The deepest value core copies into a child verdict it builds. Common's
+# to_dict recurses more than once per level, so it gives out at about 480
+# levels, before MAX_COMPONENT_STATE_DEPTH does.
+MAX_CHILD_VALUE_DEPTH = 256
+
 # query_verdicts' order -> SQL direction [opensrm-6imd]. The SQL keyword
 # comes from this fixed map, never from caller input.
 _ORDER_SQL = {"asc": "ASC", "desc": "DESC"}
@@ -1105,7 +1110,8 @@ class Store(VerdictStore):
 
         A record that cannot be sent is left out and the page filled from
         what follows it: readers take a page shorter than ``limit`` as the
-        last one (learn and Bench page GET /verdicts that way).
+        last one (learn and Bench page GET /verdicts that way). A negative
+        ``limit`` is SQLite's: no limit.
         """
         fetch = limit
         while True:
@@ -1113,7 +1119,7 @@ class Store(VerdictStore):
             found, unsendable = self._sendable(rows, derive=kind == EVENT_KIND_VERDICT)
             if not unsendable or len(found) >= limit or len(rows) < fetch:
                 _warn_unsendable(kind, unsendable)
-                return [record for _, record in found[:limit]]
+                return [record for _, record in (found if limit < 0 else found[:limit])]
             fetch *= 2
 
     def _sendable_verdicts(
@@ -2535,21 +2541,26 @@ def _insert_relation(conn: sqlite3.Connection, source_id: str, relation: Relatio
     )
 
 
-def _state_problem(value: Any, *, what: str = "component state", level: int = 1) -> str | None:
+def _state_problem(
+    value: Any,
+    *,
+    what: str = "component state",
+    level: int = 1,
+    limit: int = MAX_COMPONENT_STATE_DEPTH,
+) -> str | None:
     """Why ``what`` could not be stored and read back, or None. ``level`` is
     how deep ``value`` itself is. Walks with a list, not by recursion, and
-    stops at MAX_COMPONENT_STATE_DEPTH, so neither the walk nor the
-    interpreter's recursion limit (which differs between Python versions)
-    decides what is accepted. A structure that contains itself, which only a
-    Python caller can build, is deeper than any limit and is refused the same
-    way."""
+    stops at ``limit``, so neither the walk nor the interpreter's recursion
+    limit (which differs between Python versions) decides what is accepted.
+    A structure that contains itself, which only a Python caller can build,
+    is deeper than any limit and is refused the same way."""
     pending: list[tuple[Any, int]] = [(value, level)]
     while pending:
         item, depth = pending.pop()
         if not isinstance(item, (dict, list, tuple)):
             continue
-        if depth > MAX_COMPONENT_STATE_DEPTH:
-            return f"{what} is nested deeper than {MAX_COMPONENT_STATE_DEPTH} levels"
+        if depth > limit:
+            return f"{what} is nested deeper than {limit} levels"
         if isinstance(item, dict):
             if not all(isinstance(key, str) for key in item):
                 return f"{what} keys must be strings"
@@ -2593,6 +2604,14 @@ def unsendable_field(record: dict[str, Any]) -> tuple[str, str] | None:
         if problem is not None:
             return field, problem
     return None
+
+
+def child_value_problem(field: str, value: Any) -> str | None:
+    """Why ``value`` cannot go into a child verdict core builds, or None."""
+    unsendable = unsendable_field({field: value})
+    if unsendable is not None:
+        return unsendable[1]
+    return _state_problem(value, what=field, limit=MAX_CHILD_VALUE_DEPTH)
 
 
 def _suspect(content: str) -> bool:

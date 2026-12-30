@@ -508,6 +508,29 @@ class TestStoredRowsInLists:
         child = (await client.get("/verdicts/out-v1")).json()
         assert child.get(field) == {"service": None, "chain_depth": 1}[field]
 
+    @pytest.mark.parametrize(("levels", "kept"), [(256, True), (257, False), (500, False)])
+    async def test_an_override_copies_a_resolution_up_to_256_levels(
+            self, client, levels, kept):
+        """Past about 480 levels common's to_dict cannot build the child."""
+        verdict = _verdict("v1")
+        verdict["outcome"]["resolution"] = json.loads(_arrays(levels))
+        assert (await client.post("/verdicts", json=verdict)).status_code == 201
+        assert (await client.post("/verdicts/v1/override", json=OVERRIDE)).status_code == 200
+        child = (await client.get("/verdicts/override-v1")).json()
+        assert child["outcome"].get("resolution") == (json.loads(_arrays(levels)) if kept else None)
+
+    @pytest.mark.parametrize("field", ["outcome_status", "resolution", "reasoning"])
+    @pytest.mark.parametrize(("levels", "status"), [(256, 201), (257, 422), (511, 422)])
+    async def test_an_outcome_takes_a_value_up_to_256_levels(
+            self, client, store, field, levels, status):
+        store.put_verdict(_verdict("v1"))
+        resp = await client.post("/verdicts/v1/outcome", json={field: json.loads(_arrays(levels))})
+        assert resp.status_code == status
+        if status == 422:
+            assert resp.json() == {"error": "invalid_json", "detail": {
+                "fields": [field], "message": f"{field} is nested deeper than 256 levels"}}
+            assert store.last_seq() == 1
+
     async def test_a_child_keeps_the_good_ones(self, client, store):
         store.put_verdict({**_verdict("v1", outcome=Outcome(status="pending", resolution="r")),
                            "chain_depth": 2})
@@ -515,6 +538,20 @@ class TestStoredRowsInLists:
         child = (await client.get("/verdicts/override-v1")).json()
         assert (child["service"], child["chain_depth"], child["outcome"]["resolution"]) == (
             "checkout", 3, "r")
+
+
+class TestNegativeLimit:
+    """SQLite's LIMIT -1 is no limit; only a Python caller can ask for it."""
+
+    @pytest.mark.parametrize("bad", [False, True])
+    def test_every_sendable_row(self, store, bad):
+        for n in (1, 2, 3):
+            store.put_verdict(_verdict(f"v{n}", at=_at(n)))
+            store.put_assessment(_snapshot(f"a{n}", at=_at(n)))
+        if bad:
+            store.put_verdict({**_verdict("bad"), "x": float("nan")})
+        assert {v["id"] for v in store.query_verdicts(limit=-1)} == {"v1", "v2", "v3"}
+        assert len(store.query_assessments(limit=-1)) == 3
 
 
 class TestStoredRowsById:
