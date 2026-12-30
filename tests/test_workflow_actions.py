@@ -59,9 +59,9 @@ def test_each_action_is_pinned_to_one_commit_everywhere():
 
 
 def _commands(text: str) -> list[str]:
-    """Each step's `run` on one line, as the shell reads a folded or a
-    backslash-continued command."""
-    return [re.sub(r"[\s\\]+", " ", step["run"])
+    """Each step's `run` on one line: a backslash at a line's end joins it to
+    the next, as in the shell, and other line breaks become spaces."""
+    return [re.sub(r"\s+", " ", step["run"].replace("\\\n", ""))
             for job in yaml.safe_load(text)["jobs"].values()
             for step in job.get("steps", []) if "run" in step]
 
@@ -81,13 +81,14 @@ def test_no_workflow_merges_a_pull_request():
 
 
 def _is_privileged(workflow: dict, job: dict) -> bool:
-    """It can write to the repo, ask for the identity PyPI trusts, or read a
-    secret. With no `permissions` at all, a repo setting decides: count it."""
-    permissions = job.get("permissions", workflow.get("permissions", "write-all"))
+    """It may write to the repo, ask for the identity PyPI trusts, or read a
+    secret. In doubt it is: with no `permissions` a repo setting decides, and
+    any mention of secrets counts, since GitHub reads the name in any case and
+    anywhere in an expression."""
+    permissions = job.get("permissions", workflow.get("permissions"))
     granted = permissions.values() if isinstance(permissions, dict) else [permissions]
-    # GitHub reads `SECRETS` as `secrets`.
-    reads_a_secret = re.search(r"\bsecrets\b", f"{job} {workflow.get('env')}", re.IGNORECASE)
-    return any(str(level).startswith("write") for level in granted) or bool(reads_a_secret)
+    return (any(level not in ("read", "read-all", "none") for level in granted)
+            or "secrets" in f"{job} {workflow.get('env')}".lower())
 
 
 def test_the_privileged_jobs_and_their_steps_are_these():
