@@ -452,8 +452,10 @@ class TestCases:
         for n in range(3):
             store.put_case(self._make_case(id=f"done-{n}", priority="P0"))
             assert store.resolve_case(f"done-{n}", "vrd-resolution")
-        store.put_case(self._make_case(id="waiting", priority="P3"))
-        assert [c["id"] for c in store.query_cases(state="open", limit=1)] == ["waiting"]
+        for case_id, priority in (("first", "P1"), ("second", "P2"), ("third", "P3")):
+            store.put_case(self._make_case(id=case_id, priority=priority))
+        found = [c["id"] for c in store.query_cases(state="open", limit=2)]
+        assert found == ["first", "second"]
 
     @pytest.mark.parametrize("state", ["pending", "leased", "open"])
     def test_the_other_filters_still_narrow_it(self, store, state):

@@ -273,6 +273,34 @@ class TestCaseLease:
         assert r.status_code == 200
         assert {c["id"]: c["state"] for c in r.json()} == {"waiting": "pending", "held": "leased"}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", [None, "pending", "leased", "resolved", "open"])
+    @pytest.mark.parametrize(("filters", "found"), [
+        ({}, ["a1", "b1", "a2", "b2"]),
+        ({"service": "a"}, ["a1", "a2"]),
+        ({"priority": "P2"}, ["a2", "b2"]),
+        ({"service": "b", "priority": "P2"}, ["b2"]),
+        ({"limit": 3}, ["a1", "b1", "a2"]),
+        ({"service": "b", "limit": 1}, ["b1"]),
+    ])
+    async def test_every_filter_reaches_the_query_beside_a_state(
+            self, client, state, filters, found):
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        for n, case_id in enumerate(("a1", "b1", "a2", "b2")):
+            body = _case(id=case_id, service=case_id[0], priority=f"P{case_id[1]}",
+                         created_at=f"2026-12-31T10:0{n}:00+00:00")
+            assert (await client.post("/cases", json=body)).status_code == 201
+            if state == "leased":
+                r = await client.put(f"/cases/{case_id}/lease",
+                                     json={"holder": "op-1", "expires_at": expires})
+                assert r.status_code == 200
+            elif state == "resolved":
+                r = await client.put(f"/cases/{case_id}/resolve", json={"resolution_id": "vrd-r"})
+                assert r.status_code == 200
+        params = {**filters, **({"state": state} if state else {})}
+        r = await client.get("/cases", params=params)
+        assert [c["id"] for c in r.json()] == found
+
 
 # -- Case resolution --
 
