@@ -223,7 +223,7 @@ Expiry is core's clock plus the TTL, never a caller's timestamp.
 | Method | Path | Response |
 |--------|------|----------|
 | `POST` | `/cases` | 201 `{id, priority}` \| 200 `{id, priority, duplicate: true}` (same creation fields, whatever the state since) \| 422 missing_fields (required: id, kind, created_at, underlying_verdict, each a non-blank string; null or blank counts as missing [opensrm-22dt, opensrm-h45f]) or case_invalid (priority, service, briefing or blast_radius sent and not a string, or has_active_incident sent and not a boolean [opensrm-eq8w, opensrm-h45f]; or a field no response could carry, see above) \| 409 duplicate (different creation fields). Priority explicit or derived from blast_radius + has_active_incident (a null priority is derived). |
-| `GET` | `/cases` | list; query params: `state` (as the cases read: one whose lease expired is pending, not leased [opensrm-r544r]; a case that changes state between two filtered reads can be in neither, so read once without `state` to find every open one), `priority`, `service`, `limit` (default 100). |
+| `GET` | `/cases` | list; query params: `state` (as the cases read: one whose lease expired is pending, not leased [opensrm-r544r]; `open` is every case not resolved, in one read, since a case that changes state between a read of `pending` and one of `leased` can be in neither; a full page may not be all of them, and a core before 5.8.0 answers `open` with an empty list, which is not "no open case": read `pending` and `leased` as well [opensrm-m1kgg]), `priority`, `service`, `limit` (default 100). |
 | `GET` | `/cases/{case_id}` | dict \| 404 not_found; expired leases show state=pending. |
 | `PUT` | `/cases/{case_id}/lease` | 200 `{leased, holder}` \| 409 lease_conflict \| 422 expires_at in past or missing \| 404 not_found. `expires_at` is stored and compared as UTC text from 1.10.0 (before, an offset west of UTC read as expired and the case was granted twice) [opensrm-s85o]. |
 | `DELETE` | `/cases/{case_id}/lease` | 200 `{released}` \| 404 not_found. |
@@ -491,7 +491,8 @@ Core-specific methods (not on the VerdictStore ABC):
 - `put_case(case)` → `str`; `get_case(id)` → `dict | None`;
   `query_cases(*, state, priority, service, limit=100)` →
   `list[dict]`; `state` is the effective one, so a case whose lease
-  expired is pending [opensrm-r544r].
+  expired is pending [opensrm-r544r]; `open` is all but resolved
+  [opensrm-m1kgg].
 - `acquire_lease(case_id, holder, expires_at)` → `bool` — atomic;
   acquirable if pending or lease expired.
 - `release_lease(case_id)` → `bool`; `resolve_case(case_id,

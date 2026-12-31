@@ -370,14 +370,19 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "Filter by case state (pending, leased, resolved), "
                         "as the cases returned give it: one whose lease has "
-                        "expired is pending (opensrm-r544r). Two reads are "
-                        "not one snapshot: a case that changes state between "
-                        "them can be in neither, so to find every open case "
-                        "read once without ``state``."
+                        "expired is pending (opensrm-r544r). ``open`` is "
+                        "every case not resolved. Use it to find every open "
+                        "case, not a read of pending and one of leased: a "
+                        "case that changes state between the two can be in "
+                        "neither. A full page (``limit`` cases) may not be "
+                        "all of them. A core before 5.8.0 answers ``open`` "
+                        "with an empty list, so a caller that may meet one "
+                        "must not take an empty answer as no open case: read "
+                        "pending and leased as well (opensrm-m1kgg)."
                     ),
                     "schema": {
                         "type": "string",
-                        "enum": ["pending", "leased", "resolved"],
+                        "enum": ["pending", "leased", "resolved", "open"],
                     },
                 },
                 {
@@ -406,8 +411,8 @@ PATHS: dict[str, dict] = {
                         "``limit=0`` is accepted by the handler and "
                         "returns an empty array (matches tu04.1.2 I1 "
                         "fix). The server clamps requests above 1000 "
-                        "silently (opensrm-tu04.1.2.2); paginate via "
-                        "``created_after`` for more."
+                        "silently (opensrm-tu04.1.2.2). There is no next "
+                        "page: narrow the read with the other filters."
                     ),
                     "schema": {"type": "integer", "default": 100, "minimum": 0, "maximum": 1000},
                 },

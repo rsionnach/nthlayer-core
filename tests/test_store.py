@@ -369,6 +369,7 @@ class TestCases:
         "pending": {"waiting", "lapsed"},
         "leased": {"held"},
         "resolved": {"done"},
+        "open": {"waiting", "held", "lapsed"},
         "other": set(),
     }
 
@@ -381,13 +382,13 @@ class TestCases:
             "lapsed", "op", (now - timedelta(minutes=1)).isoformat(), recorded_by="bench")
         assert store.resolve_case("done", "vrd-resolution")
 
-    @pytest.mark.parametrize("state", [None, "pending", "leased", "resolved", "other"])
+    @pytest.mark.parametrize("state", [None, "pending", "leased", "resolved", "open", "other"])
     def test_a_state_filter_finds_the_state_a_read_gives(self, store, state):
         """A case whose lease lapsed reads as pending, so pending finds it."""
         self._one_case_per_state(store)
         found = store.query_cases(state=state)
         assert {c["id"] for c in found} == self._BY_STATE[state]
-        assert state is None or {c["state"] for c in found} <= {state}
+        assert state in (None, "open") or {c["state"] for c in found} <= {state}
         assert found == [store.get_case(c["id"]) for c in found]
 
     @pytest.mark.parametrize(("stored", "expires"), [
@@ -407,13 +408,62 @@ class TestCases:
         assert [case[k] for k in ("lease_holder", "lease_expires_at", "lease_recorded_by")] == [
             None, None, None]
 
-    @pytest.mark.parametrize("state", ["pending", "leased"])
+    @pytest.mark.parametrize(("change", "before", "after"), [
+        ("take", "pending", "leased"),
+        ("lapse", "leased", "pending"),
+        ("release", "leased", "pending"),
+    ])
+    def test_a_case_that_changes_hands_is_open_throughout(
+            self, store, monkeypatch, change, before, after):
+        """Reads of pending and then leased, or the reverse, can each miss it
+        [opensrm-m1kgg]."""
+        now = "2026-12-31T10:00:00.000000+00:00"
+        expiry = "2026-12-31T11:00:00.000000+00:00"
+        monkeypatch.setattr("nthlayer_core.store._now_key", lambda: now)
+        store.put_case(self._make_case(id="case"))
+        if before == "leased":
+            assert store.acquire_lease("case", "op", expiry)
+        assert [c["state"] for c in store.query_cases(state="open")] == [before]
+
+        if change == "take":
+            assert store.acquire_lease("case", "op", expiry)
+        elif change == "release":
+            assert store.release_lease("case")
+        else:
+            now = expiry
+        assert [c["state"] for c in store.query_cases(state="open")] == [after]
+
+        assert store.resolve_case("case", "vrd-resolution")
+        assert store.query_cases(state="open") == []
+
+    def test_a_case_in_a_state_core_does_not_know_is_open(self, store):
+        """POST /cases stores any state text; only resolved closes a case."""
+        store.put_case(self._make_case(id="odd", state="escalated"))
+        assert [c["id"] for c in store.query_cases(state="open")] == ["odd"]
+
+    def test_open_with_the_other_filters_finds_what_they_name(self, store):
+        for case_id, service, priority in (
+                ("mine", "a", "P1"), ("other-service", "b", "P1"), ("other-priority", "a", "P2")):
+            store.put_case(self._make_case(id=case_id, service=service, priority=priority))
+        assert [c["id"] for c in store.query_cases(state="open", service="a", priority="P1")] == ["mine"]
+
+    def test_a_resolved_case_takes_no_place_among_the_open_ones(self, store):
+        """Filtered in the query: resolved cases do not fill the page."""
+        for n in range(3):
+            store.put_case(self._make_case(id=f"done-{n}", priority="P0"))
+            assert store.resolve_case(f"done-{n}", "vrd-resolution")
+        for case_id, priority in (("first", "P1"), ("second", "P2"), ("third", "P3")):
+            store.put_case(self._make_case(id=case_id, priority=priority))
+        found = [c["id"] for c in store.query_cases(state="open", limit=2)]
+        assert found == ["first", "second"]
+
+    @pytest.mark.parametrize("state", ["pending", "leased", "open"])
     def test_the_other_filters_still_narrow_it(self, store, state):
         self._one_case_per_state(store)
         assert store.query_cases(state=state, service="another") == []
         assert store.query_cases(state=state, priority="P0") == []
 
-    @pytest.mark.parametrize("state", [None, "pending"])
+    @pytest.mark.parametrize("state", [None, "pending", "open"])
     def test_cases_come_by_priority_then_oldest_first(self, store, state):
         for case_id, priority, day in (
                 ("late", "P2", 3), ("low", "P3", 1), ("early", "P2", 2), ("top", "P1", 4)):

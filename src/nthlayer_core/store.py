@@ -1877,13 +1877,23 @@ class Store(VerdictStore):
     ) -> list[dict[str, Any]]:
         """Cases by priority, oldest first. ``state`` is the effective one, as
         the rows give it: a case whose lease expired is pending, not leased
-        [opensrm-r544r]."""
+        [opensrm-r544r]. ``open`` is not a state: it matches every case that
+        is not resolved, in one read, because a case that changes state
+        between a read of pending and one of leased can be in neither
+        [opensrm-m1kgg]."""
         conn = self._get_conn()
         now = _now_key()
         clauses: list[str] = []
         params: list[Any] = []
 
-        if state is not None:
+        if state == "open":
+            # The stored state is enough: a lapse only turns leased into
+            # pending. Not an IN list: POST /cases stores any state text, and
+            # only resolved closes a case. No index on state serves a !=, so
+            # this walks idx_cases_priority, or idx_cases_service with a
+            # service.
+            clauses.append("state != 'resolved'")
+        elif state is not None:
             # The CASE is _apply_effective_state's rule: change both together.
             # The IN changes no result (a stored state is the effective one,
             # or leased); it is there so the query can use idx_cases_state.
