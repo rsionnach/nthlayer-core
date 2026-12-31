@@ -412,6 +412,14 @@ class TestCases:
         assert store.query_cases(state=state, service="another") == []
         assert store.query_cases(state=state, priority="P0") == []
 
+    @pytest.mark.parametrize("state", [None, "pending"])
+    def test_cases_come_by_priority_then_oldest_first(self, store, state):
+        for case_id, priority, day in (
+                ("late", "P2", 3), ("low", "P3", 1), ("early", "P2", 2), ("top", "P1", 4)):
+            store.put_case(self._make_case(
+                id=case_id, priority=priority, created_at=f"2026-12-0{day}T00:00:00+00:00"))
+        assert [c["id"] for c in store.query_cases(state=state)] == ["top", "early", "late", "low"]
+
     def test_a_lapsed_case_counts_toward_the_limit_in_its_place(self, store):
         """Filtered in the query, not after it: the older case comes first."""
         now = datetime.now(timezone.utc)
