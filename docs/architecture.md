@@ -117,7 +117,7 @@ One such record used to fail every list and feed page that held it.
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
-| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate \| 422 `outcome_not_open` (outcome in effect not pending, opensrm-c4f3) \| 422 `invalid_json` (a value nested past 256 levels, a `pipeline_latency_ms` that is not a number, it or an `id` the row cannot take, opensrm-jm60b, or a value no response could carry, see above). |
+| `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate \| 422 `outcome_not_open` (outcome in effect not pending, opensrm-c4f3) \| 422 `invalid_json` (a value nested past 256 levels, a `pipeline_latency_ms` that is not a number or is an integer beyond 64 bits (before opensrm-jm60b a string or boolean was stored), an `id` that is an object, an array or an integer beyond 64 bits, or a value no response could carry, see above). |
 | `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `override_not_open` (outcome in effect not pending; no `detail`; logged as `override_blocked_by_status`; opensrm-921s, opensrm-j6n1) \| 422 `validation_error` (schema failure, with `detail`) \| 422 `invalid_json` (body not valid JSON or not an object, or a value as under `/outcome`; with `detail`). |
 
 The `outcome_resolution` child is common's `to_dict` of a `Verdict`
@@ -127,7 +127,8 @@ The `outcome_resolution` child is common's `to_dict` of a `Verdict`
 `{action: custom, confidence: 0.0, reasoning}`, `outcome = {status:
 outcome_status (default "confirmed"), resolution, closed_at: now}`,
 `relations = [{kind: outcome_of, id: original_id, target_kind: verdict}]`,
-`service` (copied from original), `chain_depth=original.chain_depth+1`,
+`service` (copied from original), `chain_depth=original.chain_depth+1`
+(1 when the original's is no depth, or cannot be raised, opensrm-jm60b),
 `pipeline_latency_ms`. It also keeps `parent_ids=[original_id]`, so the
 child stays a lineage descendant of the original. Until opensrm-i0jq it
 also mirrored the outcome into top-level `outcome_status`, `resolution`
@@ -489,7 +490,8 @@ Core-specific methods (not on the VerdictStore ABC):
   empty `services` [opensrm-l6qh.2].
 - `put_case(case)` → `str`; `get_case(id)` → `dict | None`;
   `query_cases(*, state, priority, service, limit=100)` →
-  `list[dict]`.
+  `list[dict]`; `state` is the effective one, so a case whose lease
+  expired is pending [opensrm-r544r].
 - `acquire_lease(case_id, holder, expires_at)` → `bool` — atomic;
   acquirable if pending or lease expired.
 - `release_lease(case_id)` → `bool`; `resolve_case(case_id,
@@ -643,6 +645,10 @@ Core-specific methods (not on the VerdictStore ABC):
 - `test_verdict_child_refused.py` (opensrm-bjlu) — POST /verdicts refuses an
   `outcome_of` or `reverses` relation and a legacy `outcome_resolution` row,
   and accepts every other kind in common's `RELATION_RULES`.
+- `test_unstorable_fields.py` (opensrm-jm60b) — a value the verdict's row or
+  lineage index cannot hold is a 422 naming its field on POST /verdicts and
+  /outcome, and nothing is written; what they can hold is kept as sent; a
+  stored `chain_depth` that is no depth does not stop an outcome or override.
 - `test_outcome_only_if_pending.py` (opensrm-c4f3) — /outcome over an
   override (made through /override) is 422 `outcome_not_open` and writes
   nothing; a repeated POST stays 409 `duplicate`; a stored non-pending

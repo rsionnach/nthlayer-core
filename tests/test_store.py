@@ -293,7 +293,7 @@ class TestLineage:
         investigation = verdict("investigation", [triage])
         remediation = verdict("remediation", [investigation])
         outcome = _outcome_child(remediation, store.get_verdict(remediation),
-                                 {"outcome_status": "confirmed"})
+                                 {"outcome_status": "confirmed"}, child_id=f"out-{remediation}")
         store.put_verdict(outcome)
         unrelated = verdict("triage", [breach])
 

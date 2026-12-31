@@ -558,7 +558,7 @@ PATHS: dict[str, dict] = {
                             "type": "object",
                             "properties": {
                                 "id": {
-                                    "type": "string",
+                                    "type": ["string", "null"],
                                     "description": (
                                         "Optional explicit id for the new "
                                         "outcome_resolution verdict. "
@@ -582,7 +582,7 @@ PATHS: dict[str, dict] = {
                                     "description": "Free-text reasoning trace.",
                                 },
                                 "pipeline_latency_ms": {
-                                    "type": "number",
+                                    "type": ["number", "null"],
                                     "description": (
                                         "Optional end-to-end pipeline "
                                         "latency for telemetry."
@@ -635,10 +635,11 @@ PATHS: dict[str, dict] = {
                         "JSON object, or has a field no response could carry "
                         "back (NaN, Infinity, a lone surrogate, more than 512 "
                         "levels; opensrm-68mwp) or that nests more than 256 "
-                        "levels and would go into the new verdict, or a "
-                        "``pipeline_latency_ms`` that is not a number, or it "
-                        "or ``id`` too large to store, or an ``id`` that is "
-                        "an object or array (opensrm-jm60b); or "
+                        "levels and would go into the new verdict; or "
+                        "``pipeline_latency_ms`` is not a number, or is an "
+                        "integer beyond 64 bits; or ``id`` is an object, an "
+                        "array or an integer beyond 64 bits "
+                        "(opensrm-jm60b); or "
                         "``outcome_not_open`` with no "
                         "``detail`` — the outcome in effect is not pending "
                         "(an override or another outcome is in effect), "

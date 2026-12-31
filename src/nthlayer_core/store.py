@@ -1853,8 +1853,8 @@ class Store(VerdictStore):
     @staticmethod
     def _apply_effective_state(case: dict[str, Any], *, now: str | None = None) -> dict[str, Any]:
         """Compute effective state: expired leases revert to pending. ``now``
-        is a ``_now_key`` reading; query_cases passes the one it filtered by,
-        and its filter is this same rule."""
+        is a ``_now_key`` reading; query_cases passes the one it filtered by.
+        Its filter states this same rule in SQL: change both together."""
         if case["state"] == "leased" and case["lease_expires_at"] is not None:
             # Both sides utc_key text [opensrm-s85o]: acquire_lease keys the
             # column and 1.10.0 re-keyed rows written before it. now is keyed
@@ -1884,8 +1884,9 @@ class Store(VerdictStore):
         params: list[Any] = []
 
         if state is not None:
-            # The first clause adds nothing to the second but idx_cases_state:
-            # a stored state is the effective one, or leased.
+            # The CASE is _apply_effective_state's rule: change both together.
+            # The IN changes no result (a stored state is the effective one,
+            # or leased); it is there so the query can use idx_cases_state.
             clauses.append(
                 "state IN (?, 'leased') AND CASE WHEN state = 'leased' "
                 "AND lease_expires_at <= ? THEN 'pending' ELSE state END = ?")
@@ -2632,7 +2633,7 @@ def column_problem(value: Any) -> str | None:
 def unstorable_field(verdict: dict[str, Any]) -> tuple[str, str] | None:
     """The first field of ``verdict`` that _insert_verdict could not write to
     its column, or index as lineage, and why; None when there is none
-    [opensrm-jm60b]. The required fields are strings by then.
+    [opensrm-jm60b]. The caller has already checked the required fields.
 
     A value of the wrong type that the row can take is let through: refusing
     those waits for opensrm-8qnc.

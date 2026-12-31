@@ -8,7 +8,6 @@ OpenAPI contract (_openapi/paths_verdicts.py); the bounds are SQLite's own
 (https://www.sqlite.org/datatype3.html, INTEGER up to 8 bytes, signed).
 """
 
-import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -56,22 +55,12 @@ def _envelope(record):
 
 class TestPostVerdict:
     @pytest.mark.parametrize("field", COLUMNS)
-    @pytest.mark.parametrize("value", STRUCTURES)
-    async def test_a_structure_is_refused(self, client, store, field, value):
+    @pytest.mark.parametrize(("value", "why"), UNSTORABLE)
+    async def test_what_a_column_cannot_take_is_refused(self, client, store, field, value, why):
         resp = await client.post("/verdicts", json=_verdict(**{field: value}))
         assert (resp.status_code, resp.json()) == (422, {
             "error": "verdict_invalid",
-            "detail": {"fields": [field], "message": f"{field} must not be an object or array"},
-            "envelope_version": None})
-        assert store.last_seq() == 0
-
-    @pytest.mark.parametrize("field", COLUMNS)
-    @pytest.mark.parametrize("value", TOO_BIG)
-    async def test_an_integer_past_64_bits_is_refused(self, client, store, field, value):
-        resp = await client.post("/verdicts", json=_verdict(**{field: value}))
-        assert (resp.status_code, resp.json()) == (422, {
-            "error": "verdict_invalid",
-            "detail": {"fields": [field], "message": f"{field} is an integer beyond 64 bits"},
+            "detail": {"fields": [field], "message": f"{field} {why}"},
             "envelope_version": None})
         assert store.last_seq() == 0
 
@@ -190,21 +179,6 @@ class TestPostOutcome:
         store.put_verdict(_verdict())
         resp = await client.post("/verdicts/v1/outcome", json={"id": value})
         assert (resp.status_code, resp.json()) == (201, {"id": value})
-
-    async def test_an_unknown_verdict_is_404_whatever_the_body(self, client):
-        resp = await client.post("/verdicts/nope/outcome", content=b"not json")
-        assert (resp.status_code, resp.json()) == (
-            404, {"error": "not_found", "detail": {"id": "nope"}})
-
-    async def test_a_failed_write_is_a_500_that_says_nothing_of_the_store(
-            self, client, store, monkeypatch):
-        def fail(*args):
-            raise sqlite3.OperationalError("disk I/O error")
-        store.put_verdict(_verdict())
-        monkeypatch.setattr(store, "record_outcome", fail)
-        resp = await client.post("/verdicts/v1/outcome", json={})
-        assert (resp.status_code, resp.json()) == (500, {
-            "error": "internal_error", "detail": {"message": "store operation failed"}})
 
 
 class TestChildDepth:

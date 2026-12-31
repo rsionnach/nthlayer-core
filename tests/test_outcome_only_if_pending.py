@@ -130,8 +130,20 @@ class TestRoute:
                            "created_at": T_DECIDED.isoformat(), "parent_ids": []})
         assert (await client.post("/verdicts/d1/outcome", json={})).status_code == 201
 
-    async def test_a_missing_verdict_is_404(self, client):
-        assert (await client.post("/verdicts/nope/outcome", json={})).status_code == 404
+    async def test_an_unknown_verdict_is_404_whatever_the_body(self, client):
+        resp = await client.post("/verdicts/nope/outcome", content=b"not json")
+        assert (resp.status_code, resp.json()) == (
+            404, {"error": "not_found", "detail": {"id": "nope"}})
+
+    async def test_a_failed_write_is_a_500_that_says_nothing_of_the_store(
+            self, client, store, monkeypatch):
+        def fail(*args):
+            raise sqlite3.OperationalError("disk I/O error")
+        store.put_verdict(_decision())
+        monkeypatch.setattr(store, "record_outcome", fail)
+        resp = await client.post("/verdicts/d1/outcome", json={})
+        assert (resp.status_code, resp.json()) == (500, {
+            "error": "internal_error", "detail": {"message": "store operation failed"}})
 
     async def test_a_verdict_gone_before_the_write_is_404(self, client, store):
         """Deleted (say by retention) between the route's read and the
