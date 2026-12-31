@@ -273,33 +273,55 @@ class TestCaseLease:
         assert r.status_code == 200
         assert {c["id"]: c["state"] for c in r.json()} == {"waiting": "pending", "held": "leased"}
 
+    # What became of a case, and the state filters that find it. Resolved first,
+    # so that even a page of one shows whether it was left out.
+    _FOUND_BY = {
+        "done": {None, "resolved"},
+        "waiting": {None, "pending", "open"},
+        "held": {None, "leased", "open"},
+        "lapsed": {None, "pending", "open"},
+        "unknown": {None, "escalated", "open"},
+    }
+
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("state", [None, "pending", "leased", "resolved", "open"])
-    @pytest.mark.parametrize(("filters", "found"), [
-        ({}, ["a1", "b1", "a2", "b2"]),
-        ({"service": "a"}, ["a1", "a2"]),
-        ({"priority": "P2"}, ["a2", "b2"]),
-        ({"service": "b", "priority": "P2"}, ["b2"]),
-        ({"limit": 3}, ["a1", "b1", "a2"]),
-        ({"service": "b", "limit": 1}, ["b1"]),
-    ])
-    async def test_every_filter_reaches_the_query_beside_a_state(
-            self, client, state, filters, found):
-        expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
-        for n, case_id in enumerate(("a1", "b1", "a2", "b2")):
-            body = _case(id=case_id, service=case_id[0], priority=f"P{case_id[1]}",
-                         created_at=f"2026-12-31T10:0{n}:00+00:00")
+    @pytest.mark.parametrize(
+        "state", [None, "pending", "leased", "resolved", "escalated", "open", "no-such-state"])
+    async def test_the_filters_narrow_each_other(self, client, store, state):
+        """Every fate, service and priority a case can have, under every
+        combination of the filters, with the limit counting only what they let
+        through."""
+        now = datetime.now(timezone.utc)
+        cases = [(fate, service, priority) for priority in ("P1", "P2")
+                 for fate in self._FOUND_BY for service in ("a", "b")]
+        # Listed as GET /cases orders them: by priority, then oldest first.
+        # Stored the other way round, and the P2 cases are the older ones.
+        for age, (fate, service, priority) in enumerate(reversed(cases)):
+            case_id = f"{fate}-{service}-{priority}"
+            body = _case(id=case_id, service=service, priority=priority,
+                         created_at=(now - timedelta(
+                             hours=age, days=9 if priority == "P2" else 0)).isoformat())
+            if fate == "unknown":
+                body["state"] = "escalated"
             assert (await client.post("/cases", json=body)).status_code == 201
-            if state == "leased":
-                r = await client.put(f"/cases/{case_id}/lease",
-                                     json={"holder": "op-1", "expires_at": expires})
-                assert r.status_code == 200
-            elif state == "resolved":
-                r = await client.put(f"/cases/{case_id}/resolve", json={"resolution_id": "vrd-r"})
-                assert r.status_code == 200
-        params = {**filters, **({"state": state} if state else {})}
-        r = await client.get("/cases", params=params)
-        assert [c["id"] for c in r.json()] == found
+            if fate in ("held", "lapsed"):
+                minutes = 5 if fate == "held" else -5
+                assert store.acquire_lease(
+                    case_id, "op-1", (now + timedelta(minutes=minutes)).isoformat())
+            elif fate == "done":
+                assert store.resolve_case(case_id, "vrd-resolution")
+
+        for service in (None, "a", "b", "c"):
+            for priority in (None, "P1", "P2", "P3"):
+                expected = [
+                    f"{fate}-{of}-{at}" for fate, of, at in cases
+                    if state in self._FOUND_BY[fate]
+                    and service in (None, of) and priority in (None, at)]
+                for limit in (None, 0, 1, 3):
+                    sent = {"state": state, "service": service, "priority": priority, "limit": limit}
+                    r = await client.get(
+                        "/cases", params={k: v for k, v in sent.items() if v is not None})
+                    assert r.status_code == 200
+                    assert [c["id"] for c in r.json()] == expected[:limit], sent
 
 
 # -- Case resolution --
