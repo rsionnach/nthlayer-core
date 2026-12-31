@@ -6,6 +6,15 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.7.3](https://github.com/rsionnach/nthlayer-core/compare/v5.7.2...v5.7.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* count a blank outcome id as not sent [opensrm-jm60b] ([6f4a596](https://github.com/rsionnach/nthlayer-core/commit/6f4a59648cd10858d55dd1c535a7f01fafe91f97))
+* find a case whose lease expired as pending [opensrm-r544r] ([174e7f0](https://github.com/rsionnach/nthlayer-core/commit/174e7f039770ba8ec86ca94c85cbc3e7d02fb654))
+* refuse by name a verdict field no row can take [opensrm-jm60b] ([b1e2d88](https://github.com/rsionnach/nthlayer-core/commit/b1e2d8836f5d78c81f67fefdd8094d173c4d9d19))
+
 ## [5.7.2](https://github.com/rsionnach/nthlayer-core/compare/v5.7.1...v5.7.2) (2026-12-30)
 
 
