@@ -712,6 +712,8 @@ def _child_depth(depth: Any) -> int:
     the column holds), or when the column could not hold one more: a bad
     value on the original must not stop its child being written
     [opensrm-jm60b]."""
+    if isinstance(depth, float) and depth.is_integer():
+        depth = int(depth)  # 2.0 is an integer to the contract's JSON Schema
     is_depth = isinstance(depth, int) and not isinstance(depth, bool) and depth >= 0
     if not is_depth or column_problem(depth + 1) is not None:
         return 1

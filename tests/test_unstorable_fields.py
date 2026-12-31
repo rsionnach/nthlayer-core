@@ -187,6 +187,7 @@ class TestChildDepth:
     @pytest.mark.parametrize(("stored", "child"), [
         (0, 1), (2, 3), (None, 1), (INT_MAX - 1, INT_MAX),
         (INT_MAX, 1), (-1, 1), ("2", 1), (2.5, 1), (True, 1),
+        (2.0, 3), (-1.0, 1), (1e300, 1),  # JSON Schema: 2.0 is an integer
     ])
     @pytest.mark.parametrize("route", ["outcome", "override"])
     async def test_depth_of_a_child(self, client, store, stored, child, route):
