@@ -377,7 +377,8 @@ class TestCases:
         for case_id in ("waiting", "held", "lapsed", "done"):
             store.put_case(self._make_case(id=case_id))
         assert store.acquire_lease("held", "op", (now + timedelta(minutes=5)).isoformat())
-        assert store.acquire_lease("lapsed", "op", (now - timedelta(minutes=1)).isoformat())
+        assert store.acquire_lease(
+            "lapsed", "op", (now - timedelta(minutes=1)).isoformat(), recorded_by="bench")
         assert store.resolve_case("done", "vrd-resolution")
 
     @pytest.mark.parametrize("state", [None, "pending", "leased", "resolved", "other"])
