@@ -259,6 +259,20 @@ class TestCaseLease:
         assert pending.json() == [r.json()]
         assert (await client.get("/cases", params={"state": "leased"})).json() == []
 
+    @pytest.mark.asyncio
+    async def test_open_is_every_case_not_resolved(self, client):
+        """In one read, with no state between two reads to fall into [opensrm-m1kgg]."""
+        for case_id in ("waiting", "held", "done"):
+            assert (await client.post("/cases", json=_case(id=case_id, priority="P1"))).status_code == 201
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        lease = {"holder": "op-1", "expires_at": expires}
+        assert (await client.put("/cases/held/lease", json=lease)).status_code == 200
+        resolution = {"resolution_id": "vrd-resolution"}
+        assert (await client.put("/cases/done/resolve", json=resolution)).status_code == 200
+        r = await client.get("/cases", params={"state": "open"})
+        assert r.status_code == 200
+        assert {c["id"]: c["state"] for c in r.json()} == {"waiting": "pending", "held": "leased"}
+
 
 # -- Case resolution --
 

@@ -370,14 +370,16 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "Filter by case state (pending, leased, resolved), "
                         "as the cases returned give it: one whose lease has "
-                        "expired is pending (opensrm-r544r). Two reads are "
-                        "not one snapshot: a case that changes state between "
-                        "them can be in neither, so to find every open case "
-                        "read once without ``state``."
+                        "expired is pending (opensrm-r544r). ``open`` is "
+                        "every case not resolved. Use it to find every open "
+                        "case, not a read of pending and one of leased: a "
+                        "case that changes state between the two can be in "
+                        "neither. A core before 5.8.0 answers ``open`` with "
+                        "an empty list (opensrm-m1kgg)."
                     ),
                     "schema": {
                         "type": "string",
-                        "enum": ["pending", "leased", "resolved"],
+                        "enum": ["pending", "leased", "resolved", "open"],
                     },
                 },
                 {
