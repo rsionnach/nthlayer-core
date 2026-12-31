@@ -254,6 +254,10 @@ class TestCaseLease:
         r = await client.get("/cases/case-zombie")
         assert r.json()["state"] == "pending"
         assert r.json()["lease_holder"] is None
+        # The queue finds it too: Bench reads state=pending [opensrm-r544r].
+        pending = await client.get("/cases", params={"state": "pending"})
+        assert pending.json() == [r.json()]
+        assert (await client.get("/cases", params={"state": "leased"})).json() == []
 
 
 # -- Case resolution --

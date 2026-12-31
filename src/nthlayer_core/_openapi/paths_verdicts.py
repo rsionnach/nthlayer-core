@@ -160,7 +160,12 @@ PATHS: dict[str, dict] = {
                         "``relations``, reported as ``fields: [relations]`` "
                         "with a ``message``; or an outcome or reversal child, "
                         "reported as ``fields: [relations]`` or ``[type]``, "
-                        "opensrm-bjlu; or a field no response could carry "
+                        "opensrm-bjlu; or ``service``, "
+                        "``pipeline_latency_ms`` or ``chain_depth`` sent as "
+                        "an object, an array or an integer beyond 64 bits, "
+                        "or ``parent_ids`` that is not a list of ids, named "
+                        "in ``fields`` with a ``message``, opensrm-jm60b; "
+                        "or a field no response could carry "
                         "back, named in ``fields`` with a ``message``: it "
                         "holds NaN or Infinity, text that is not valid "
                         "Unicode (a lone surrogate), or objects and arrays "
@@ -553,11 +558,12 @@ PATHS: dict[str, dict] = {
                             "type": "object",
                             "properties": {
                                 "id": {
-                                    "type": "string",
+                                    "type": ["string", "null"],
                                     "description": (
                                         "Optional explicit id for the new "
                                         "outcome_resolution verdict. "
-                                        "Defaults to ``out-<original_id>``."
+                                        "Defaults to ``out-<original_id>``, "
+                                        "also when null or blank."
                                     ),
                                 },
                                 "outcome_status": {
@@ -576,7 +582,7 @@ PATHS: dict[str, dict] = {
                                     "description": "Free-text reasoning trace.",
                                 },
                                 "pipeline_latency_ms": {
-                                    "type": "number",
+                                    "type": ["number", "null"],
                                     "description": (
                                         "Optional end-to-end pipeline "
                                         "latency for telemetry."
@@ -630,6 +636,10 @@ PATHS: dict[str, dict] = {
                         "back (NaN, Infinity, a lone surrogate, more than 512 "
                         "levels; opensrm-68mwp) or that nests more than 256 "
                         "levels and would go into the new verdict; or "
+                        "``pipeline_latency_ms`` is not a number, or is an "
+                        "integer beyond 64 bits; or ``id`` is an object, an "
+                        "array or an integer beyond 64 bits "
+                        "(opensrm-jm60b); or "
                         "``outcome_not_open`` with no "
                         "``detail`` — the outcome in effect is not pending "
                         "(an override or another outcome is in effect), "

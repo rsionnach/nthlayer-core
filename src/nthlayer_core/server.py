@@ -19,6 +19,7 @@ import threading
 import time
 import weakref
 from datetime import datetime, timezone
+from typing import Any
 
 import structlog
 from starlette.applications import Starlette
@@ -82,8 +83,10 @@ from nthlayer_core.store import (
     Noncanonical,
     Store,
     child_value_problem,
+    column_problem,
     parse_relations,
     unsendable_field,
+    unstorable_field,
     utc_key,
 )
 
@@ -494,14 +497,11 @@ async def post_verdict(request: Request) -> JSONResponse:
     try:
         parse_relations(record.get("relations"))
     except ValueError as e:
-        return JSONResponse(
-            {
-                "error": "verdict_invalid",
-                "detail": {"fields": ["relations"], "message": str(e)},
-                "envelope_version": envelope_version,
-            },
-            status_code=422,
-        )
+        return _verdict_invalid("relations", str(e), envelope_version)
+
+    unstorable = unstorable_field(record)
+    if unstorable is not None:
+        return _verdict_invalid(*unstorable, envelope_version)
 
     # [opensrm-bjlu] Reads take an outcome child's outcome as the one in
     # effect, and a reverses child as a reversal, so a child stored here
@@ -511,17 +511,11 @@ async def post_verdict(request: Request) -> JSONResponse:
     field = _child_field(record)
     if field is not None:
         logger.info("verdict_child_refused", verdict_id=record.get("id"), field=field)
-        return JSONResponse(
-            {
-                "error": "verdict_invalid",
-                "detail": {
-                    "fields": [field],
-                    "message": "outcome and reversal children are written by "
-                               "POST /verdicts/{id}/outcome and /override",
-                },
-                "envelope_version": envelope_version,
-            },
-            status_code=422,
+        return _verdict_invalid(
+            field,
+            "outcome and reversal children are written by "
+            "POST /verdicts/{id}/outcome and /override",
+            envelope_version,
         )
 
     record = _stamped(record, request)
@@ -540,6 +534,18 @@ async def post_verdict(request: Request) -> JSONResponse:
     if result == PUT_DUPLICATE:
         return JSONResponse({"id": record["id"], "duplicate": True}, status_code=200)
     return JSONResponse({"id": record["id"]}, status_code=201)
+
+
+def _verdict_invalid(field: str, message: str, envelope_version: str | None) -> JSONResponse:
+    """422 for one field of a verdict sent to POST /verdicts."""
+    return JSONResponse(
+        {
+            "error": "verdict_invalid",
+            "detail": {"fields": [field], "message": message},
+            "envelope_version": envelope_version,
+        },
+        status_code=422,
+    )
 
 
 # Longest producer and reason core keeps for the count [opensrm-5gpu].
@@ -691,7 +697,7 @@ def _child_of(
         outcome=outcome,
         verdict_type="outcome_resolution",
         pipeline_latency_ms=pipeline_latency_ms,
-        chain_depth=(_copyable_or_none(original.get("chain_depth")) or 0) + 1,
+        chain_depth=_child_depth(original.get("chain_depth")),
         parent_ids=[original_id],
         service=service,
         relations=relations,
@@ -699,14 +705,38 @@ def _child_of(
     return to_dict(child)
 
 
-def _outcome_child(original_id: str, original: dict, body: dict) -> dict:
+def _child_depth(depth: Any) -> int:
+    """One more than ``depth``, the original's stored ``chain_depth``.
+
+    1 when the stored value is not a depth (POST /verdicts takes any value
+    the column holds), or when the column could not hold one more: a bad
+    value on the original must not stop its child being written
+    [opensrm-jm60b]."""
+    if isinstance(depth, float) and depth.is_integer():
+        depth = int(depth)  # 2.0 is an integer to the contract's JSON Schema
+    is_depth = isinstance(depth, int) and not isinstance(depth, bool) and depth >= 0
+    if not is_depth or column_problem(depth + 1) is not None:
+        return 1
+    return depth + 1
+
+
+def _outcome_child_id(original_id: str, body: dict) -> Any:
+    """The id the body asks for, kept as sent even when it is not a string;
+    ``out-<id>`` when absent, null or blank: no path can address a blank id
+    [opensrm-h45f]."""
+    child_id = body.get("id")
+    absent = child_id is None or (isinstance(child_id, str) and not child_id.strip())
+    return f"out-{original_id}" if absent else child_id
+
+
+def _outcome_child(original_id: str, original: dict, body: dict, *, child_id: Any) -> dict:
     """The child POST /verdicts/{id}/outcome stores: an ``outcome_of``
     relation, the outcome the body states, timestamped now."""
     now = datetime.now(timezone.utc)
     return _child_of(
         original_id,
         original,
-        child_id=body.get("id", f"out-{original_id}"),
+        child_id=child_id,
         timestamp=now,
         summary=f"Outcome of verdict {original_id}",
         outcome=Outcome(
@@ -781,10 +811,34 @@ def _child_values_refusal(body: dict, fields: tuple[str, ...]) -> JSONResponse |
     for field in fields:
         problem = child_value_problem(field, body.get(field))
         if problem is not None:
-            return JSONResponse(
-                {"error": "invalid_json", "detail": {"fields": [field], "message": problem}},
-                status_code=422,
-            )
+            return _field_refusal(field, problem)
+    return None
+
+
+def _field_refusal(field: str, message: str) -> JSONResponse:
+    """422 ``invalid_json`` for one field of a body that asks for a child."""
+    return JSONResponse(
+        {"error": "invalid_json", "detail": {"fields": [field], "message": message}},
+        status_code=422,
+    )
+
+
+def _outcome_columns_refusal(body: dict) -> JSONResponse | None:
+    """422 for an ``id`` or a ``pipeline_latency_ms`` that the child's row
+    could not hold, or a ``pipeline_latency_ms`` that is not a number; else
+    None. For both, null counts as absent [opensrm-jm60b]."""
+    problem = column_problem(body.get("id"))
+    if problem is not None:
+        return _field_refusal("id", f"id {problem}")
+    latency = body.get("pipeline_latency_ms")
+    if latency is None:
+        return None
+    if isinstance(latency, bool) or not isinstance(latency, (int, float)):
+        problem = "must be a number"
+    else:
+        problem = column_problem(latency)
+    if problem is not None:
+        return _field_refusal("pipeline_latency_ms", f"pipeline_latency_ms {problem}")
     return None
 
 
@@ -809,16 +863,18 @@ async def post_verdict_outcome(request: Request) -> JSONResponse:
     if err:
         return err
 
-    err = _child_values_refusal(body, ("outcome_status", "resolution", "reasoning"))
+    err = (_child_values_refusal(body, ("outcome_status", "resolution", "reasoning"))
+           or _outcome_columns_refusal(body))
     if err:
         return err
 
-    child_id = body.get("id", f"out-{original_id}")
+    child_id = _outcome_child_id(original_id, body)
     try:
         result = store.record_outcome(
             original_id,
             child_id,
-            lambda current: _stamped(_outcome_child(original_id, current, body), request),
+            lambda current: _stamped(
+                _outcome_child(original_id, current, body, child_id=child_id), request),
         )
     except Exception as e:
         return _store_error_response("post_verdict_outcome", e, verdict_id=child_id)

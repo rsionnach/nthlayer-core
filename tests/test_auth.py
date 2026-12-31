@@ -669,6 +669,12 @@ class TestApprovalNeedsOperator:
         assert resp.json() == {"error": "forbidden", "detail": {"required_roles": ["operator"]}}
         assert _stored_ids(store) == []
 
+    async def test_the_role_is_checked_before_the_fields(self, client, store):
+        body = {**_approval(), "chain_depth": []}
+        assert (await client.post("/verdicts", json=body, headers=_bearer(WRITER))).status_code == 403
+        assert (await client.post("/verdicts", json=body, headers=_bearer(OPERATOR))).status_code == 422
+        assert store.last_seq() == 0
+
     async def test_enveloped_approval_from_a_writer_is_403(self, client, store):
         envelope = {"specversion": "1.0", "id": "e1", "source": "nthlayer-bench",
                     "type": "nthlayer.verdict", "data": _approval()}

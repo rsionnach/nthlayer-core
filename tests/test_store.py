@@ -293,7 +293,7 @@ class TestLineage:
         investigation = verdict("investigation", [triage])
         remediation = verdict("remediation", [investigation])
         outcome = _outcome_child(remediation, store.get_verdict(remediation),
-                                 {"outcome_status": "confirmed"})
+                                 {"outcome_status": "confirmed"}, child_id=f"out-{remediation}")
         store.put_verdict(outcome)
         unrelated = verdict("triage", [breach])
 
@@ -362,6 +362,93 @@ class TestCases:
         # Lease expired, another operator can acquire
         future = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
         assert store.acquire_lease("case-expire", "op-2", future) is True
+
+    # Which cases each filter finds [opensrm-r544r].
+    _BY_STATE = {
+        None: {"waiting", "held", "lapsed", "done"},
+        "pending": {"waiting", "lapsed"},
+        "leased": {"held"},
+        "resolved": {"done"},
+        "other": set(),
+    }
+
+    def _one_case_per_state(self, store):
+        now = datetime.now(timezone.utc)
+        for case_id in ("waiting", "held", "lapsed", "done"):
+            store.put_case(self._make_case(id=case_id))
+        assert store.acquire_lease("held", "op", (now + timedelta(minutes=5)).isoformat())
+        assert store.acquire_lease(
+            "lapsed", "op", (now - timedelta(minutes=1)).isoformat(), recorded_by="bench")
+        assert store.resolve_case("done", "vrd-resolution")
+
+    @pytest.mark.parametrize("state", [None, "pending", "leased", "resolved", "other"])
+    def test_a_state_filter_finds_the_state_a_read_gives(self, store, state):
+        """A case whose lease lapsed reads as pending, so pending finds it."""
+        self._one_case_per_state(store)
+        found = store.query_cases(state=state)
+        assert {c["id"] for c in found} == self._BY_STATE[state]
+        assert state is None or {c["state"] for c in found} <= {state}
+        assert found == [store.get_case(c["id"]) for c in found]
+
+    @pytest.mark.parametrize(("stored", "expires"), [
+        ("resolved", "2020-01-01T00:00:00.000000+00:00"), ("leased", None)])
+    def test_only_a_lease_with_an_expiry_can_lapse(self, store, stored, expires):
+        """No write here leaves such a row; the schema allows it."""
+        store.put_case(self._make_case(id="odd"))
+        with store.write_transaction() as conn:
+            conn.execute("UPDATE cases SET state = ?, lease_expires_at = ?", (stored, expires))
+        assert store.get_case("odd")["state"] == stored
+        assert [c["id"] for c in store.query_cases(state=stored)] == ["odd"]
+        assert store.query_cases(state="pending") == []
+
+    def test_a_lapsed_lease_leaves_nothing_of_itself(self, store):
+        self._one_case_per_state(store)
+        case = store.get_case("lapsed")
+        assert [case[k] for k in ("lease_holder", "lease_expires_at", "lease_recorded_by")] == [
+            None, None, None]
+
+    @pytest.mark.parametrize("state", ["pending", "leased"])
+    def test_the_other_filters_still_narrow_it(self, store, state):
+        self._one_case_per_state(store)
+        assert store.query_cases(state=state, service="another") == []
+        assert store.query_cases(state=state, priority="P0") == []
+
+    @pytest.mark.parametrize("state", [None, "pending"])
+    def test_cases_come_by_priority_then_oldest_first(self, store, state):
+        for case_id, priority, day in (
+                ("late", "P2", 3), ("low", "P3", 1), ("early", "P2", 2), ("top", "P1", 4)):
+            store.put_case(self._make_case(
+                id=case_id, priority=priority, created_at=f"2026-12-0{day}T00:00:00+00:00"))
+        assert [c["id"] for c in store.query_cases(state=state)] == ["top", "early", "late", "low"]
+
+    def test_a_lapsed_case_counts_toward_the_limit_in_its_place(self, store):
+        """Filtered in the query, not after it: the older case comes first."""
+        now = datetime.now(timezone.utc)
+        for case_id, age in (("lapsed", 2), ("waiting", 1)):
+            store.put_case(self._make_case(
+                id=case_id, created_at=(now - timedelta(hours=age)).isoformat()))
+        store.acquire_lease("lapsed", "op", (now - timedelta(minutes=1)).isoformat())
+        assert [c["id"] for c in store.query_cases(state="pending", limit=1)] == ["lapsed"]
+
+    @pytest.mark.parametrize(("state", "found"), [("pending", []), ("leased", ["leased"])])
+    def test_a_lease_that_lapses_during_the_read(self, store, monkeypatch, state, found):
+        """The filter and the rows use one reading of the clock."""
+        readings = iter(["2026-12-30T10:00:00.000000+00:00", "2026-12-30T12:00:00.000000+00:00"])
+        store.put_case(self._make_case(id="held"))
+        store.acquire_lease("held", "op", "2026-12-30T11:00:00+00:00")
+        monkeypatch.setattr("nthlayer_core.store._now_key", lambda: next(readings))
+        assert [c["state"] for c in store.query_cases(state=state)] == found
+
+    @pytest.mark.parametrize(("now", "state"), [
+        ("2026-12-30T10:59:59.999999+00:00", "leased"),
+        ("2026-12-30T11:00:00.000000+00:00", "pending"),
+    ])
+    def test_a_lease_lapses_at_its_expiry(self, store, monkeypatch, now, state):
+        store.put_case(self._make_case(id="held"))
+        store.acquire_lease("held", "op", "2026-12-30T11:00:00+00:00")
+        monkeypatch.setattr("nthlayer_core.store._now_key", lambda: now)
+        assert [c["id"] for c in store.query_cases(state=state)] == ["held"]
+        assert store.query_cases(state={"leased": "pending", "pending": "leased"}[state]) == []
 
     def test_release_lease(self, store):
         store.put_case(self._make_case(id="case-release"))

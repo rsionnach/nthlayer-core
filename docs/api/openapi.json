@@ -299,7 +299,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` (malformed body / non-object) or ``verdict_invalid`` (inner record missing required fields: id, type, created_at, each absent, null, not a string or blank [opensrm-22dt, opensrm-h45f]; or a malformed ``relations``, reported as ``fields: [relations]`` with a ``message``; or an outcome or reversal child, reported as ``fields: [relations]`` or ``[type]``, opensrm-bjlu; or a field no response could carry back, named in ``fields`` with a ``message``: it holds NaN or Infinity, text that is not valid Unicode (a lone surrogate), or objects and arrays that nest the record more than 512 levels deep, opensrm-68mwp). The envelope path carries an ``envelope_version`` field on the error body to let callers distinguish raw vs unwrapped.",
+            "description": "``invalid_json`` (malformed body / non-object) or ``verdict_invalid`` (inner record missing required fields: id, type, created_at, each absent, null, not a string or blank [opensrm-22dt, opensrm-h45f]; or a malformed ``relations``, reported as ``fields: [relations]`` with a ``message``; or an outcome or reversal child, reported as ``fields: [relations]`` or ``[type]``, opensrm-bjlu; or ``service``, ``pipeline_latency_ms`` or ``chain_depth`` sent as an object, an array or an integer beyond 64 bits, or ``parent_ids`` that is not a list of ids, named in ``fields`` with a ``message``, opensrm-jm60b; or a field no response could carry back, named in ``fields`` with a ``message``: it holds NaN or Infinity, text that is not valid Unicode (a lone surrogate), or objects and arrays that nest the record more than 512 levels deep, opensrm-68mwp). The envelope path carries an ``envelope_version`` field on the error body to let callers distinguish raw vs unwrapped.",
             "content": {
               "application/json": {
                 "schema": {
@@ -699,8 +699,11 @@
                 "type": "object",
                 "properties": {
                   "id": {
-                    "type": "string",
-                    "description": "Optional explicit id for the new outcome_resolution verdict. Defaults to ``out-<original_id>``."
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Optional explicit id for the new outcome_resolution verdict. Defaults to ``out-<original_id>``, also when null or blank."
                   },
                   "outcome_status": {
                     "type": "string",
@@ -715,7 +718,10 @@
                     "description": "Free-text reasoning trace."
                   },
                   "pipeline_latency_ms": {
-                    "type": "number",
+                    "type": [
+                      "number",
+                      "null"
+                    ],
                     "description": "Optional end-to-end pipeline latency for telemetry."
                   }
                 }
@@ -763,7 +769,7 @@
             }
           },
           "422": {
-            "description": "``invalid_json`` \u2014 request body is not a valid JSON object, or has a field no response could carry back (NaN, Infinity, a lone surrogate, more than 512 levels; opensrm-68mwp) or that nests more than 256 levels and would go into the new verdict; or ``outcome_not_open`` with no ``detail`` \u2014 the outcome in effect is not pending (an override or another outcome is in effect), nothing written (opensrm-c4f3).",
+            "description": "``invalid_json`` \u2014 request body is not a valid JSON object, or has a field no response could carry back (NaN, Infinity, a lone surrogate, more than 512 levels; opensrm-68mwp) or that nests more than 256 levels and would go into the new verdict; or ``pipeline_latency_ms`` is not a number, or is an integer beyond 64 bits; or ``id`` is an object, an array or an integer beyond 64 bits (opensrm-jm60b); or ``outcome_not_open`` with no ``detail`` \u2014 the outcome in effect is not pending (an override or another outcome is in effect), nothing written (opensrm-c4f3).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1348,7 +1354,7 @@
             "name": "state",
             "in": "query",
             "required": false,
-            "description": "Filter by case state (pending, leased, resolved).",
+            "description": "Filter by case state (pending, leased, resolved), as the cases returned give it: one whose lease has expired is pending (opensrm-r544r). Two reads are not one snapshot: a case that changes state between them can be in neither, so to find every open case read once without ``state``.",
             "schema": {
               "type": "string",
               "enum": [
