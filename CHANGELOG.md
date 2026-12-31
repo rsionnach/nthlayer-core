@@ -6,6 +6,13 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.8.0](https://github.com/rsionnach/nthlayer-core/compare/v5.7.3...v5.8.0) (2026-12-31)
+
+
+### Features
+
+* one case filter that returns every open case [opensrm-m1kgg] ([aa945af](https://github.com/rsionnach/nthlayer-core/commit/aa945af074a714a7b7bed168d1e9aecd8dce9991))
+
 ## [5.7.3](https://github.com/rsionnach/nthlayer-core/compare/v5.7.2...v5.7.3) (2026-12-31)
 
 
