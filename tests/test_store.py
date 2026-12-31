@@ -408,31 +408,33 @@ class TestCases:
         assert [case[k] for k in ("lease_holder", "lease_expires_at", "lease_recorded_by")] == [
             None, None, None]
 
-    @pytest.mark.parametrize("change", ["take", "lapse", "release"])
-    def test_a_case_that_changes_hands_is_open_throughout(self, store, monkeypatch, change):
+    @pytest.mark.parametrize(("change", "before", "after"), [
+        ("take", "pending", "leased"),
+        ("lapse", "leased", "pending"),
+        ("release", "leased", "pending"),
+    ])
+    def test_a_case_that_changes_hands_is_open_throughout(
+            self, store, monkeypatch, change, before, after):
         """Reads of pending and then leased, or the reverse, can each miss it
         [opensrm-m1kgg]."""
-        clock = ["2026-12-31T10:00:00.000000+00:00"]
-        monkeypatch.setattr("nthlayer_core.store._now_key", lambda: clock[0])
+        now = "2026-12-31T10:00:00.000000+00:00"
+        expiry = "2026-12-31T11:00:00.000000+00:00"
+        monkeypatch.setattr("nthlayer_core.store._now_key", lambda: now)
         store.put_case(self._make_case(id="case"))
-        if change != "take":
-            assert store.acquire_lease("case", "op", "2026-12-31T11:00:00+00:00")
+        if before == "leased":
+            assert store.acquire_lease("case", "op", expiry)
+        assert [c["state"] for c in store.query_cases(state="open")] == [before]
 
-        def open_and_state():
-            return [(c["id"], c["state"]) for c in store.query_cases(state="open")]
-
-        before = open_and_state()
         if change == "take":
-            assert store.acquire_lease("case", "op", "2026-12-31T11:00:00+00:00")
+            assert store.acquire_lease("case", "op", expiry)
         elif change == "release":
             assert store.release_lease("case")
         else:
-            clock[0] = "2026-12-31T11:00:00.000000+00:00"
-        assert [before, open_and_state()] == {
-            "take": [[("case", "pending")], [("case", "leased")]],
-        }.get(change, [[("case", "leased")], [("case", "pending")]])
+            now = expiry
+        assert [c["state"] for c in store.query_cases(state="open")] == [after]
+
         assert store.resolve_case("case", "vrd-resolution")
-        assert open_and_state() == []
+        assert store.query_cases(state="open") == []
 
     def test_a_case_in_a_state_core_does_not_know_is_open(self, store):
         """POST /cases stores any state text; only resolved closes a case."""
