@@ -370,7 +370,10 @@ PATHS: dict[str, dict] = {
                     "description": (
                         "Filter by case state (pending, leased, resolved), "
                         "as the cases returned give it: one whose lease has "
-                        "expired is pending (opensrm-r544r)."
+                        "expired is pending (opensrm-r544r). Two reads are "
+                        "not one snapshot: a case that changes state between "
+                        "them can be in neither, so to find every open case "
+                        "read once without ``state``."
                     ),
                     "schema": {
                         "type": "string",
