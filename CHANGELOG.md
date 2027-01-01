@@ -6,6 +6,16 @@ across the ecosystem under the v1.5 epic plan; we did not reconstruct phase-by-p
 git history because that history did not exist as commits at the time the work
 was being done. This narrative is the honest substitute.
 
+## [5.9.0](https://github.com/rsionnach/nthlayer-core/compare/v5.8.0...v5.9.0) (2027-01-01)
+
+
+### Features
+
+* log a state save refused for its lease · opensrm-3fw1 ([126dce1](https://github.com/rsionnach/nthlayer-core/commit/126dce183b7719b1ce5da8a13c6a3661c072ff26))
+* read the verdicts naming a verdict by a relation · opensrm-62qy ([1675f1f](https://github.com/rsionnach/nthlayer-core/commit/1675f1f7b12c37b8facd77053089f132539265ef))
+* refuse a state save from a process without its lease · opensrm-3fw1 ([15aa3de](https://github.com/rsionnach/nthlayer-core/commit/15aa3debb16df702d97699a8871c920b49a8366e))
+* serve a latency SLO's bound in /manifests · opensrm-m88zk ([cb019ca](https://github.com/rsionnach/nthlayer-core/commit/cb019ca2615ab71777e79643b19aa54d84ea32b3))
+
 ## [5.8.0](https://github.com/rsionnach/nthlayer-core/compare/v5.7.3...v5.8.0) (2026-12-31)
 
 
