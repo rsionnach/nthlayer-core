@@ -22,8 +22,8 @@ from nthlayer_core.openapi_spec import OPENAPI
 from nthlayer_core.server import app, set_store
 from nthlayer_core.store import Store
 
-ALL_KINDS = sorted(RELATION_RULES)
-assert ALL_KINDS == ["annotates", "cause", "evidence", "outcome_of", "reverses", "trigger"]
+# verdict-wire-shape.md decision 3's table, in name order.
+ALL_KINDS = ["annotates", "cause", "evidence", "outcome_of", "reverses", "trigger"]
 
 
 @pytest.fixture
@@ -65,6 +65,9 @@ async def _ids(client, url: str, **kwargs) -> list[str]:
 
 
 class TestKinds:
+    def test_these_are_all_the_kinds_common_knows(self):
+        assert sorted(RELATION_RULES) == ALL_KINDS
+
     @pytest.mark.parametrize("kind", ALL_KINDS)
     async def test_one_kind_finds_only_the_verdicts_naming_it_so(self, client, store, kind):
         _one_of_each_kind(store)
