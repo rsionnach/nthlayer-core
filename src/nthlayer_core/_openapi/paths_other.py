@@ -618,9 +618,11 @@ PATHS: dict[str, dict] = {
                 "and ``holder``. It is then stored only if that holder has "
                 "that lease as the state is written, by core's clock, and is "
                 "otherwise refused with 409. So a process that lost its lease "
-                "cannot overwrite the state its successor saved. Saving does "
-                "not renew the lease. A save that names no lease is not "
-                "checked (opensrm-3fw1)."
+                "cannot overwrite the state its successor saved. A holder "
+                "names a process, not one term of the lease: a process that "
+                "takes the lease again can still finish a save it began in "
+                "its first term. Saving does not renew the lease. A save "
+                "that names no lease is not checked (opensrm-3fw1)."
             ),
             "operationId": "putComponentState",
             "tags": ["component-state"],
@@ -1215,9 +1217,10 @@ SCHEMAS: dict[str, dict] = {
                             "type": "number",
                             "exclusiveMinimum": 0,
                             "description": (
-                                "A latency SLO's bound in milliseconds: "
-                                "``target`` is the percentage of requests to "
-                                "finish within it. From the "
+                                "A latency bound in milliseconds. When "
+                                "``slo_type`` is ``latency``, ``target`` is the "
+                                "percentage of requests to finish within it. "
+                                "From the "
                                 "``opensrm.nthlayer.io/latency-threshold`` "
                                 "annotation (v2) or ``threshold_ms`` (legacy); "
                                 "absent when the SLO declares none "

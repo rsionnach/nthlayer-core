@@ -1587,6 +1587,16 @@ def _lease_held(row: dict) -> JSONResponse:
     )
 
 
+def _lease_not_held(name: str, current: dict | None) -> JSONResponse:
+    """A write's claim on ``name`` fails; ``current`` is who holds it, if anyone."""
+    row = current or {}
+    return JSONResponse(
+        {"error": "lease_not_held", "detail": {
+            "name": name, "holder": row.get("holder"), "expires_at": row.get("expires_at")}},
+        status_code=409,
+    )
+
+
 def _lease_holder_error(holder: object) -> JSONResponse | None:
     if not isinstance(holder, str) or not holder.strip():
         return JSONResponse(
@@ -1935,16 +1945,10 @@ async def put_component_state(request: Request) -> JSONResponse:
         stored_bytes = store.put_component_state(
             component, body, recorded_by=_principal_name(request), lease=lease)
     except LeaseNotHeld as exc:
-        current = exc.current or {}
         logger.warning(
             "component_state_lease_not_held", component=component, lease=exc.name,
-            holder=lease[1], held_by=current.get("holder"))
-        return JSONResponse(
-            {"error": "lease_not_held", "detail": {
-                "name": exc.name, "holder": current.get("holder"),
-                "expires_at": current.get("expires_at")}},
-            status_code=409,
-        )
+            holder=lease[1], held_by=(exc.current or {}).get("holder"))
+        return _lease_not_held(exc.name, exc.current)
     except InvalidComponentState as exc:
         if exc.code == "reserved_key":
             return JSONResponse(

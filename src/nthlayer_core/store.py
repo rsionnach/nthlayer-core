@@ -350,8 +350,9 @@ class InvalidComponentState(ValueError):
 
 
 class LeaseNotHeld(Exception):
-    """A write named a lease its holder does not have. ``current`` is the
-    lease's row when another holds it, None when no one does."""
+    """A write named a lease that the holder it gave does not have.
+    ``current`` is the lease's row when another holds it, None when no one
+    does."""
 
     def __init__(self, name: str, current: dict[str, Any] | None):
         super().__init__(f"lease {name!r} is not held by the caller")
@@ -1120,15 +1121,15 @@ class Store(VerdictStore):
         ``parent_ids`` is not read: see descendants_of. A relation to an
         assessment of the same id is not one to the verdict.
         """
-        named = "target_id = ? AND target_kind = 'verdict'"
+        relation_where = "target_id = ? AND target_kind = 'verdict'"
         params: list[Any] = [verdict_id]
         if kinds is not None:
             ordered = sorted(kinds)
-            named += f" AND kind IN ({', '.join('?' * len(ordered))})"
+            relation_where += f" AND kind IN ({', '.join('?' * len(ordered))})"
             params.extend(ordered)
         rows = self._get_conn().execute(
             f"""SELECT id, content FROM verdicts
-                WHERE id IN (SELECT source_id FROM relations WHERE {named})
+                WHERE id IN (SELECT source_id FROM relations WHERE {relation_where})
                 ORDER BY created_at, id""",
             params,
         ).fetchall()
@@ -1812,6 +1813,8 @@ class Store(VerdictStore):
 
     @staticmethod
     def _live_lease(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
+        """The lease's row while someone holds it. The clock is read here, so
+        a caller in a write transaction judges expiry under its lock."""
         row = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
         if row is None or row["expires_at"] <= _now_key():
             return None

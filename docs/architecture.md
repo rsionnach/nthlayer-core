@@ -274,7 +274,7 @@ Uses a lookup dict, not regex.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `GET` | `/manifests` | list of all loaded manifests as dicts (name, team, tier, type, namespace, source_format, slos, judgment_thresholds, dependencies, contracts, and `ownership` `{runbook, documentation}` when the manifest names either). Each SLO carries `indicator_query` and a ratio SLO's `good_query` / `total_query` / `bad_query` when the parser set them [opensrm-tko8.3, opensrm-hyfe], and a latency SLO its bound, `threshold_ms`, when it declares one: `target` is the percentage of requests to finish within it [opensrm-m88zk]. Each dependency is `{name, type, critical}`, plus `slo` `{availability, latency_p99}` holding only the guarantees the manifest sets (v2 `expected_availability` / `expected_latency_p99`). A v2 dependency with no `type` key takes its kind from the entity ref: `resource` for a `resource:` ref, else `api` [opensrm-lvgx]. Availability is served only as a 0-1 ratio: a legacy-format percentage is divided by 100 [opensrm-2rdw]; a value of another type, an srm/v1 percentage, or anything outside 0-1 (an int too large for a float included) is left out and logged [opensrm-sxur, opensrm-sgyg]. |
+| `GET` | `/manifests` | list of all loaded manifests as dicts (name, team, tier, type, namespace, source_format, slos, judgment_thresholds, dependencies, contracts, and `ownership` `{runbook, documentation}` when the manifest names either). Each SLO carries `indicator_query` and a ratio SLO's `good_query` / `total_query` / `bad_query` when the parser set them [opensrm-tko8.3, opensrm-hyfe], and its latency bound, `threshold_ms`, when it declares one: with `slo_type` `latency`, `target` is the percentage of requests to finish within it [opensrm-m88zk]. Each dependency is `{name, type, critical}`, plus `slo` `{availability, latency_p99}` holding only the guarantees the manifest sets (v2 `expected_availability` / `expected_latency_p99`). A v2 dependency with no `type` key takes its kind from the entity ref: `resource` for a `resource:` ref, else `api` [opensrm-lvgx]. Availability is served only as a 0-1 ratio: a legacy-format percentage is divided by 100 [opensrm-2rdw]; a value of another type, an srm/v1 percentage, or anything outside 0-1 (an int too large for a float included) is left out and logged [opensrm-sxur, opensrm-sgyg]. |
 | `GET` | `/manifests/{service_name}` | single manifest dict \| 404 not_found. |
 | `POST` | `/manifests/-/reload` | 200 `{changed: [...], total: N}` — triggers `catalogue.poll()`, returns changed service names and new total count. |
 
@@ -446,8 +446,9 @@ Core-specific methods (not on the VerdictStore ABC):
   opensrm-brms).
 - `relations_to(target_id, kinds=None)` → `list[dict]` — relation rows
   (`source_id`, `kind`, `target_id`, `target_kind`) naming the target,
-  optionally only of `kinds`; ordered by `source_id`, `kind`. The rows,
-  for a target of any kind, held or not; `referrers_of` returns verdicts.
+  optionally only of `kinds`; ordered by `source_id`, `kind`. These
+  are index rows, for a verdict or an assessment, whether or not core
+  stores it; `referrers_of` returns the verdicts themselves.
 - `referrers_of(verdict_id, kinds=None)` → `list[dict]` — the verdicts
   holding such a relation to the verdict, by `created_at` then `id`
   [opensrm-62qy].

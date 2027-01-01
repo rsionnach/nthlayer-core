@@ -530,11 +530,10 @@ PATHS: dict[str, dict] = {
                 "note by ``annotates``, an outcome by ``outcome_of``, an "
                 "override by ``reverses``. One that names it by several kinds "
                 "comes once. ``parent_ids`` is not read: that is the chain, "
-                "which ``/descendants`` walks. Every one is returned, with no "
-                "``limit``, but a verdict an older core stored that no JSON "
-                "response can carry, which is left out (opensrm-68mwp). An id "
-                "no verdict names, known or not, is an empty list "
-                "(opensrm-62qy)."
+                "which ``/descendants`` walks. The list has no ``limit``. It "
+                "leaves out a verdict an older core stored that no JSON "
+                "response can carry (opensrm-68mwp). An id no verdict names, "
+                "known or not, is an empty list (opensrm-62qy)."
             ),
             "operationId": "getVerdictReferrers",
             "tags": ["verdicts"],

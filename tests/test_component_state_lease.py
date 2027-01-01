@@ -112,7 +112,7 @@ def _only_another_lease(store):
 
 
 HELD = [_taken, _renewed, _taken_again_after_expiry]
-LOST_TO_NO_ONE = [_never_taken, _released, _expired, _taken_over_then_released,
+HELD_BY_NO_ONE = [_never_taken, _released, _expired, _taken_over_then_released,
                   _taken_over_then_expired, _only_another_lease]
 
 
@@ -129,7 +129,7 @@ class TestSave:
         assert (r.status_code, r.json()) == (200, {"ok": True, "component": "respond"})
         assert store.get_component_state("respond") == {**NEW, "component": "respond"}
 
-    @pytest.mark.parametrize("state", LOST_TO_NO_ONE, ids=_name)
+    @pytest.mark.parametrize("state", HELD_BY_NO_ONE, ids=_name)
     async def test_a_lease_no_one_holds_is_409_and_nothing_is_written(
             self, client, store, state):
         store.put_component_state("respond", OLD, recorded_by="first")
