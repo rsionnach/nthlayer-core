@@ -14,7 +14,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -1108,6 +1108,29 @@ class Store(VerdictStore):
                WHERE l.ancestor_id = ?
                ORDER BY l.hop_distance""",
             (verdict_id,),
+        ).fetchall()
+        return self._sendable_verdicts(rows)
+
+    def referrers_of(
+        self, verdict_id: str, kinds: Collection[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """The verdicts naming ``verdict_id`` by a typed relation, optionally
+        only of ``kinds``, oldest first [opensrm-62qy].
+
+        ``parent_ids`` is not read: see descendants_of. A relation to an
+        assessment of the same id is not one to the verdict.
+        """
+        named = "target_id = ? AND target_kind = 'verdict'"
+        params: list[Any] = [verdict_id]
+        if kinds is not None:
+            ordered = sorted(kinds)
+            named += f" AND kind IN ({', '.join('?' * len(ordered))})"
+            params.extend(ordered)
+        rows = self._get_conn().execute(
+            f"""SELECT id, content FROM verdicts
+                WHERE id IN (SELECT source_id FROM relations WHERE {named})
+                ORDER BY created_at, id""",
+            params,
         ).fetchall()
         return self._sendable_verdicts(rows)
 

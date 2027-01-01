@@ -49,9 +49,9 @@ contract, or violate the "core is the only writer" invariant.
      Override, timestamped at the event's own time (A1 §4.6: an override is
      an `nthlayer.reversal`, C2/C3 rank on it).
    - **Reads derive, never write** (opensrm-5lo1). `get_verdict`,
-     `query_verdicts`, `ancestors_of` and `descendants_of` return each
-     verdict's outcome in effect (latest outcome child by timestamp, ties to
-     the later rowid, A1 §4.6 C3; legacy `parent_ids` children of type
+     `query_verdicts`, `ancestors_of`, `descendants_of` and `referrers_of`
+     return each verdict's outcome in effect (latest outcome child by
+     timestamp, ties to the later rowid, A1 §4.6 C3; legacy `parent_ids` children of type
      `outcome_resolution` with no `outcome_of` relation count) and a
      `derived` block `{reversed, outcome_in_effect_id}` (C2). `reversed` is
      also true for a legacy row a pre-9pz6 `/override` mutated in place

@@ -39,7 +39,7 @@ Core exposes the following resources. All responses are JSON. Verdicts are immut
 
 | Resource | Endpoints |
 |---|---|
-| Verdicts | `POST /verdicts`, `GET /verdicts`, `GET /verdicts/{id}`, `GET /verdicts/{id}/ancestors`, `GET /verdicts/{id}/descendants`, `POST /verdicts/{id}/outcome` |
+| Verdicts | `POST /verdicts`, `GET /verdicts`, `GET /verdicts/{id}`, `GET /verdicts/{id}/ancestors`, `GET /verdicts/{id}/descendants`, `GET /verdicts/{id}/referrers` (by typed relation; opensrm-62qy), `POST /verdicts/{id}/outcome` |
 | Assessments | `POST /assessments`, `GET /assessments`, `GET /assessments/{id}` |
 | Deploy and config changes | `POST /changes`, `GET /changes` |
 | Change feed | `GET /events` (rows after a `seq` cursor, each with its record on `include=record`, long-poll with `wait`; opensrm-8fn6) |

@@ -93,7 +93,7 @@ One such record used to fail every list and feed page that held it.
   so the Python version does not decide it. `_parse_json_body` makes the check
   unless the route opts out to answer with its own code.
 - *Rows an older core stored* are left out of the lists of verdicts and
-  assessments, `/ancestors`, `/descendants` and
+  assessments, `/ancestors`, `/descendants`, `/referrers` and
   `/monitoring/stuck-action-requests`, one `core_records_unsendable` warning
   (`kind`, `count`, the first ten `ids`) per read. A page is filled from what
   follows them: learn and Bench read a page shorter than `limit` as the last.
@@ -117,6 +117,7 @@ One such record used to fail every list and feed page that held it.
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
+| `GET` | `/verdicts/{verdict_id}/referrers` | list of the verdicts naming this one in their `relations`, oldest first; query param: `kinds` (repeated or comma-separated, default every kind). One that names it by two kinds comes once; `parent_ids` is not read; no limit \| 422 `invalid_parameter` (no kind, or an unknown one) [opensrm-62qy]. |
 | `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate \| 422 `outcome_not_open` (outcome in effect not pending, opensrm-c4f3) \| 422 `invalid_json` (a value nested past 256 levels, a `pipeline_latency_ms` that is not a number or is an integer beyond 64 bits (before opensrm-jm60b a string or boolean was stored), an `id` that is an object, an array or an integer beyond 64 bits, or a value no response could carry, see above). |
 | `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `override_not_open` (outcome in effect not pending; no `detail`; logged as `override_blocked_by_status`; opensrm-921s, opensrm-j6n1) \| 422 `validation_error` (schema failure, with `detail`) \| 422 `invalid_json` (body not valid JSON or not an object, or a value as under `/outcome`; with `detail`). |
 
@@ -154,8 +155,8 @@ lands and the other gets 409.
 
 **Derived outcome state on reads** [opensrm-5lo1, verdict-wire-shape.md
 decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
-`ancestors_of`, `descendants_of`, so `GET /verdicts`, `/verdicts/{id}`,
-`/ancestors`, `/descendants`) overlays, per verdict:
+`ancestors_of`, `descendants_of`, `referrers_of`, so `GET /verdicts`,
+`/verdicts/{id}`, `/ancestors`, `/descendants`, `/referrers`) overlays, per verdict:
 
 - `outcome`: when the verdict has outcome children, the outcome of the one
   in effect: latest timestamp (`created_at`, as an aware datetime, naive
@@ -426,7 +427,8 @@ Core-specific methods (not on the VerdictStore ABC):
   null, or a list of entries common's `Relation` accepts; `POST /verdicts`
   returns that as 422 `verdict_invalid` with `fields: ["relations"]`.
 - `get_verdict(id)` → `dict | None` — with the derived outcome state
-  (above); `query_verdicts`, `ancestors_of` and `descendants_of` derive too.
+  (above); `query_verdicts`, `ancestors_of`, `descendants_of` and
+  `referrers_of` derive too.
 - `query_verdicts(*, service, verdict_type, created_after,
   created_before, limit=100, order="desc")` → `list[dict]` — ordered by
   `created_at` then `id`, newest first unless `order="asc"`; any other
@@ -444,9 +446,11 @@ Core-specific methods (not on the VerdictStore ABC):
   opensrm-brms).
 - `relations_to(target_id, kinds=None)` → `list[dict]` — relation rows
   (`source_id`, `kind`, `target_id`, `target_kind`) naming the target,
-  optionally only of `kinds`; ordered by `source_id`, `kind`. No HTTP
-  route yet: its first consumers are core's own outcome and override
-  paths (opensrm-5lo1, opensrm-9pz6).
+  optionally only of `kinds`; ordered by `source_id`, `kind`. The rows,
+  for a target of any kind, held or not; `referrers_of` returns verdicts.
+- `referrers_of(verdict_id, kinds=None)` → `list[dict]` — the verdicts
+  holding such a relation to the verdict, by `created_at` then `id`
+  [opensrm-62qy].
 - `record_override(verdict_id, override, build_child)` → one of
   `OVERRIDE_RECORDED` / `OVERRIDE_REPLAYED` / `OVERRIDE_CONFLICT` /
   `OVERRIDE_NOT_OPEN` / `OVERRIDE_NOT_FOUND` [opensrm-9pz6] — the check
@@ -708,6 +712,10 @@ Core-specific methods (not on the VerdictStore ABC):
   input, equal-timestamp paging, ref-form services, the 1.6.0 → 1.7.0
   upgrade from `tests/fixtures/released-4.3.0.sqlite3`; the route
   contract, envelope and raw, truncation against the capped limit.
+- `test_verdict_referrers.py` (opensrm-62qy) — GET /verdicts/{id}/referrers:
+  each relation kind, several and all; what is not a reference (a parent id,
+  an assessment of the same id, a second hop); order, no limit, and each
+  verdict as its own route returns it.
 - `test_relations.py` (opensrm-gz58) — the ruling's relation table vs
   common's, indexing by kind, malformed relations (store and POST),
   retention by kind, the kept-set closure (TestRetentionClosure,

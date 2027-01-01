@@ -672,6 +672,90 @@
         }
       }
     },
+    "/verdicts/{verdict_id}/referrers": {
+      "get": {
+        "summary": "Get the verdicts naming a verdict by a relation",
+        "description": "Returns the verdicts whose ``relations`` name this one, oldest first (``created_at``, then ``id``): an operator's note by ``annotates``, an outcome by ``outcome_of``, an override by ``reverses``. One that names it by several kinds comes once. ``parent_ids`` is not read: that is the chain, which ``/descendants`` walks. Every one is returned, with no ``limit``, but a verdict an older core stored that no JSON response can carry, which is left out (opensrm-68mwp). An id no verdict names, known or not, is an empty list (opensrm-62qy).",
+        "operationId": "getVerdictReferrers",
+        "tags": [
+          "verdicts"
+        ],
+        "parameters": [
+          {
+            "name": "verdict_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Verdict id the relations name."
+          },
+          {
+            "name": "kinds",
+            "in": "query",
+            "required": false,
+            "description": "Only relations of these kinds, repeated or comma-separated; absent means every kind. An unknown kind is 422.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "annotates",
+                  "cause",
+                  "evidence",
+                  "outcome_of",
+                  "reverses",
+                  "trigger"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of verdict records (possibly empty).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Verdict"
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "``invalid_parameter``: ``kinds`` names no kind, or an unknown one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Opaque internal_error from the store layer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/verdicts/{verdict_id}/outcome": {
       "post": {
         "summary": "Resolve a verdict's outcome (lineage-style)",

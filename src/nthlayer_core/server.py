@@ -39,6 +39,7 @@ from nthlayer_common.overrides import (
     build_override,
 )
 from nthlayer_common.verdicts.models import (
+    VALID_RELATION_KINDS,
     Judgment,
     Outcome,
     Override,
@@ -301,6 +302,9 @@ def _validate_record(
 #: the value as ``maximum: 1000`` on each affected parameter. Bump in lockstep
 #: with the spec ``maximum`` annotations.
 LIMIT_CAP = 1000
+
+#: The kinds ``GET /verdicts/{id}/referrers`` takes, in the order its 422 names them.
+RELATION_KINDS = tuple(sorted(VALID_RELATION_KINDS))
 
 
 def _parse_int_param(
@@ -654,6 +658,19 @@ async def get_verdict_descendants(request: Request) -> JSONResponse:
     store = _get_store()
     descendants = store.descendants_of(vid)
     return JSONResponse(descendants)
+
+
+async def get_verdict_referrers(request: Request) -> JSONResponse:
+    """The verdicts naming this one by a typed relation, oldest first, only
+    of ``kinds`` when given [opensrm-62qy]."""
+    vid = request.path_params["verdict_id"]
+    kinds, err = _parse_names(request.query_params, "kinds", RELATION_KINDS)
+    if err:
+        return err
+    try:
+        return JSONResponse(_get_store().referrers_of(vid, kinds))
+    except Exception as e:
+        return _store_error_response("get_verdict_referrers", e, verdict_id=vid)
 
 
 # The producer named on the outcome_resolution children core writes.
@@ -1987,6 +2004,7 @@ routes = [
     Route("/verdicts/{verdict_id}", get_verdict, methods=["GET"]),
     Route("/verdicts/{verdict_id}/ancestors", get_verdict_ancestors, methods=["GET"]),
     Route("/verdicts/{verdict_id}/descendants", get_verdict_descendants, methods=["GET"]),
+    Route("/verdicts/{verdict_id}/referrers", get_verdict_referrers, methods=["GET"]),
     Route("/verdicts/{verdict_id}/outcome", post_verdict_outcome, methods=["POST"]),
     Route("/verdicts/{verdict_id}/override", post_verdict_override, methods=["POST"]),
     # Assessments
