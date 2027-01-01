@@ -4210,6 +4210,11 @@
             "items": {
               "type": "object",
               "properties": {
+                "threshold_ms": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "A latency SLO's bound in milliseconds: ``target`` is the percentage of requests to finish within it. From the ``opensrm.nthlayer.io/latency-threshold`` annotation (v2) or ``threshold_ms`` (legacy); absent when the SLO declares none (opensrm-m88zk)."
+                },
                 "indicator_query": {
                   "type": "string"
                 },
