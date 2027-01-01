@@ -10,6 +10,7 @@ does not allow.
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import asdict
 
 import pytest
@@ -212,9 +213,10 @@ class TestWhatEachCarries:
         kinds = next(p for p in op["parameters"] if p["name"] == "kinds")
         assert sorted(kinds["schema"]["items"]["enum"]) == ALL_KINDS
 
-    async def test_a_store_failure_is_core_s_own_500(self, client, store, monkeypatch):
+    @pytest.mark.parametrize("error", [sqlite3.OperationalError, sqlite3.DatabaseError, RuntimeError])
+    async def test_a_store_failure_is_core_s_own_500(self, client, store, monkeypatch, error):
         def boom(*_args, **_kwargs):
-            raise RuntimeError("UNDISCLOSED")
+            raise error("UNDISCLOSED")
 
         monkeypatch.setattr(store, "referrers_of", boom)
         with structlog.testing.capture_logs() as logs:

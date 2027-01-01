@@ -323,9 +323,10 @@ def test_a_lease_has_lapsed_at_its_expiry_instant(store, monkeypatch, ahead, sto
     assert (store.get_component_state("respond") is not None) is stored
 
 
-async def test_a_store_failure_is_core_s_own_500(client, store, monkeypatch):
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, sqlite3.DatabaseError, RuntimeError])
+async def test_a_store_failure_is_core_s_own_500(client, store, monkeypatch, error):
     def boom(*_args, **_kwargs):
-        raise RuntimeError("UNDISCLOSED")
+        raise error("UNDISCLOSED")
 
     monkeypatch.setattr(store, "put_component_state", boom)
     with structlog.testing.capture_logs() as logs:
