@@ -1115,3 +1115,91 @@ class TestDependencyKind:
                        if m["name"] == "legacy-orders"]
         (dep,) = manifest["dependencies"]
         assert (dep["name"], dep["type"]) == ("orders-db", "database")
+
+
+# -- Latency bound [opensrm-m88zk] --
+
+_LATENCY_THRESHOLD = "opensrm.nthlayer.io/latency-threshold"
+
+
+def _latency_slo(name, bound, ratio=None):
+    """opensrm spec/v2/examples/service-manifest-full.yaml's inline latency
+    SLO (CORE §4.2.1: a Duration, whole number and unit). With *ratio*, the
+    requests it counts too, as in examples/slos/payment-latency-p99.yaml."""
+    slo = {
+        "apiVersion": "openslo/v1",
+        "kind": "SLO",
+        "metadata": {"name": name, "annotations": {_LATENCY_THRESHOLD: bound}},
+        "spec": {"service": "payment-service",
+                 "objectives": [{"displayName": "99% in time", "target": 0.99}]},
+    }
+    if ratio is not None:
+        slo["spec"]["indicator"] = {"metadata": {"name": name}, "spec": {"ratioMetric": ratio}}
+    return slo
+
+
+def _availability_slo():
+    return _openslo("availability", {"total": _ratio_part(TOTAL), "good": _ratio_part(GOOD)})
+
+
+class TestLatencyBound:
+    """A latency SLO's target is a share of requests; threshold_ms is the
+    bound they are counted under, without which the share says nothing."""
+
+    @pytest.mark.parametrize("bound, milliseconds", [
+        ("1ms", 1), ("500ms", 500), ("1001ms", 1001), ("2s", 2000), ("15m", 900_000),
+    ])
+    async def test_the_annotation_is_served_in_milliseconds(
+        self, client, catalogue, specs_dir, bound, milliseconds
+    ):
+        _write_v2_service(specs_dir, "payment-v2", slos=[_latency_slo("slow-requests", bound)])
+        catalogue.load()
+        served = (await client.get("/manifests/payment-v2")).json()
+        (slo,) = served["slos"]
+        assert slo["threshold_ms"] == milliseconds
+        assert (slo["slo_type"], slo["target"]) == ("latency", 99.0)
+        assert not [e.message for e in _manifest_validator().iter_errors(served)]
+
+    async def test_each_slo_has_its_own_or_none(self, client, catalogue, specs_dir):
+        _write_v2_service(specs_dir, "payment-v2", slos=[
+            _latency_slo("fast", "100ms"), _availability_slo(),
+            _latency_slo("slow", "3s", {"total": _ratio_part(TOTAL), "good": _ratio_part(GOOD)}),
+        ])
+        catalogue.load()
+        listed = {m["name"]: m for m in (await client.get("/manifests")).json()}
+        assert [s.get("threshold_ms", "absent") for s in listed["payment-v2"]["slos"]] == [
+            100, "absent", 3000]
+        assert listed["payment-v2"]["slos"][2]["good_query"] == GOOD
+
+    @pytest.mark.parametrize("name, bound, slo_type", [
+        ("latency-p95", {"indicator": {
+            "type": "latency", "percentile": 95, "threshold_ms": 250.5}}, "latency"),
+        ("errors-p99", {"threshold_ms": 250.5}, "error_rate"),
+        ("good-requests", {"indicator": {
+            "type": "availability", "threshold_ms": 250.5}}, "availability"),
+    ])
+    async def test_a_legacy_threshold_is_served_too(
+        self, client, catalogue, specs_dir, name, bound, slo_type
+    ):
+        """The legacy format's own key, as common's critical-api template has
+        it. Its slo_type is the indicator's, else read from the name, so an
+        SLO of another type can have a bound too, and it is served."""
+        (specs_dir / "legacy-svc.yaml").write_text(yaml.dump({
+            "service": {"name": "legacy-svc", "team": "payments", "tier": "critical",
+                        "type": "api"},
+            "resources": [{"kind": "SLO", "name": name, "spec": {
+                "objective": 95.0, "window": "30d", **bound,
+            }}],
+        }))
+        catalogue.load()
+        served = (await client.get("/manifests/legacy-svc")).json()
+        assert [(s["slo_type"], s["threshold_ms"]) for s in served["slos"]] == [
+            (slo_type, 250.5)]
+        assert not [e.message for e in _manifest_validator().iter_errors(served)]
+
+    @pytest.mark.parametrize("value", [0, -1, "500ms", None, True])
+    async def test_the_schema_refuses_a_bound_not_served(self, client, value):
+        served = (await client.get("/manifests/payment-api")).json()
+        assert "threshold_ms" not in served["slos"][0]
+        slos = [{**served["slos"][0], "threshold_ms": value}]
+        assert list(_manifest_validator().iter_errors({**served, "slos": slos}))

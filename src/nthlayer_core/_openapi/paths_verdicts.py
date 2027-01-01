@@ -1,12 +1,14 @@
 """OpenAPI spec fragment for /verdicts* routes (opensrm-tu04.1.2).
 
-Documents the seven verdict endpoints exposed by nthlayer-core:
+Documents the eight verdict endpoints exposed by nthlayer-core:
 
 - ``POST /verdicts`` — create an immutable verdict (raw or CloudEvents).
 - ``GET /verdicts`` — query with optional filters.
 - ``GET /verdicts/{verdict_id}`` — fetch one verdict.
 - ``GET /verdicts/{verdict_id}/ancestors`` — lineage upward.
 - ``GET /verdicts/{verdict_id}/descendants`` — lineage downward.
+- ``GET /verdicts/{verdict_id}/referrers`` — the verdicts naming it by a
+  typed relation (opensrm-62qy).
 - ``POST /verdicts/{verdict_id}/outcome`` — lineage-style resolution
   (creates a NEW ``outcome_resolution`` verdict naming the original by an
   ``outcome_of`` relation; original is never mutated).
@@ -16,7 +18,7 @@ Documents the seven verdict endpoints exposed by nthlayer-core:
   sidecar. The original is never mutated.
 
 Every verdict read (GET /verdicts, /verdicts/{id}, /ancestors,
-/descendants) returns the outcome in effect and a ``derived`` block
+/descendants, /referrers) returns the outcome in effect and a ``derived`` block
 (opensrm-5lo1).
 
 Contributes the ``Verdict`` and ``EventEnvelope`` component schemas.
@@ -24,6 +26,8 @@ All 4xx/5xx responses reference the shared ``ErrorEnvelope`` defined
 by the orchestrator.
 """
 from __future__ import annotations
+
+from nthlayer_common.verdicts.models import VALID_RELATION_KINDS
 
 PATHS: dict[str, dict] = {
     "/verdicts": {
@@ -503,6 +507,78 @@ PATHS: dict[str, dict] = {
                                 "type": "array",
                                 "items": {"$ref": "#/components/schemas/Verdict"},
                             },
+                        },
+                    },
+                },
+                "500": {
+                    "description": "Opaque internal_error from the store layer.",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+    "/verdicts/{verdict_id}/referrers": {
+        "get": {
+            "summary": "Get the verdicts naming a verdict by a relation",
+            "description": (
+                "Returns the verdicts whose ``relations`` name this one, "
+                "oldest first (``created_at``, then ``id``): an operator's "
+                "note by ``annotates``, an outcome by ``outcome_of``, an "
+                "override by ``reverses``. One that names it by several kinds "
+                "comes once. ``parent_ids`` is not read: that is the chain, "
+                "which ``/descendants`` walks. The list has no ``limit``. It "
+                "leaves out a verdict an older core stored that no JSON "
+                "response can carry (opensrm-68mwp). An id no verdict names, "
+                "known or not, is an empty list (opensrm-62qy)."
+            ),
+            "operationId": "getVerdictReferrers",
+            "tags": ["verdicts"],
+            "parameters": [
+                {
+                    "name": "verdict_id",
+                    "in": "path",
+                    "required": True,
+                    "schema": {"type": "string"},
+                    "description": "Verdict id the relations name.",
+                },
+                {
+                    "name": "kinds",
+                    "in": "query",
+                    "required": False,
+                    "description": (
+                        "Only relations of these kinds, repeated or "
+                        "comma-separated; absent means every kind. An unknown "
+                        "kind is 422."
+                    ),
+                    "schema": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": sorted(VALID_RELATION_KINDS)},
+                    },
+                    "style": "form",
+                    "explode": True,
+                },
+            ],
+            "responses": {
+                "200": {
+                    "description": "Array of verdict records (possibly empty).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "array",
+                                "items": {"$ref": "#/components/schemas/Verdict"},
+                            },
+                        },
+                    },
+                },
+                "422": {
+                    "description": "``invalid_parameter``: ``kinds`` names no kind, or an unknown one.",
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
                         },
                     },
                 },

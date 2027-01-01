@@ -93,7 +93,7 @@ One such record used to fail every list and feed page that held it.
   so the Python version does not decide it. `_parse_json_body` makes the check
   unless the route opts out to answer with its own code.
 - *Rows an older core stored* are left out of the lists of verdicts and
-  assessments, `/ancestors`, `/descendants` and
+  assessments, `/ancestors`, `/descendants`, `/referrers` and
   `/monitoring/stuck-action-requests`, one `core_records_unsendable` warning
   (`kind`, `count`, the first ten `ids`) per read. A page is filled from what
   follows them: learn and Bench read a page shorter than `limit` as the last.
@@ -117,6 +117,7 @@ One such record used to fail every list and feed page that held it.
 | `GET` | `/verdicts/{verdict_id}` | dict (outcome in effect + `derived`, see below) \| 404 not_found. |
 | `GET` | `/verdicts/{verdict_id}/ancestors` | list; query param: `max_hops`. |
 | `GET` | `/verdicts/{verdict_id}/descendants` | list. |
+| `GET` | `/verdicts/{verdict_id}/referrers` | list of the verdicts naming this one in their `relations`, oldest first; query param: `kinds` (repeated or comma-separated, default every kind). One that names it by two kinds comes once; `parent_ids` is not read; no limit \| 422 `invalid_parameter` (no kind, or an unknown one) [opensrm-62qy]. |
 | `POST` | `/verdicts/{verdict_id}/outcome` | 201 `{id}` — creates NEW `outcome_resolution` verdict naming the original by `outcome_of`; original never mutated \| 404 not_found \| 409 duplicate \| 422 `outcome_not_open` (outcome in effect not pending, opensrm-c4f3) \| 422 `invalid_json` (a value nested past 256 levels, a `pipeline_latency_ms` that is not a number or is an integer beyond 64 bits (before opensrm-jm60b a string or boolean was stored), an `id` that is an object, an array or an integer beyond 64 bits, or a value no response could carry, see above). |
 | `POST` | `/verdicts/{verdict_id}/override` | 200 `{id, status:"overridden"}` — records ONE child `override-{verdict_id}` naming the original by `reverses` and `outcome_of`; original never mutated (opensrm-9pz6); also 200, writing nothing, for an identical replay \| 400 `decision_id_mismatch` (body `decision_id` is neither the verdict's stored `decision_id` nor, when it has none, the verdict id) \| 404 `verdict_not_found` \| 409 `conflict` (already reversed by a different override, or the child id is taken) \| 422 `override_not_open` (outcome in effect not pending; no `detail`; logged as `override_blocked_by_status`; opensrm-921s, opensrm-j6n1) \| 422 `validation_error` (schema failure, with `detail`) \| 422 `invalid_json` (body not valid JSON or not an object, or a value as under `/outcome`; with `detail`). |
 
@@ -154,8 +155,8 @@ lands and the other gets 409.
 
 **Derived outcome state on reads** [opensrm-5lo1, verdict-wire-shape.md
 decision 2]. Every verdict-dict read (`get_verdict`, `query_verdicts`,
-`ancestors_of`, `descendants_of`, so `GET /verdicts`, `/verdicts/{id}`,
-`/ancestors`, `/descendants`) overlays, per verdict:
+`ancestors_of`, `descendants_of`, `referrers_of`, so `GET /verdicts`,
+`/verdicts/{id}`, `/ancestors`, `/descendants`, `/referrers`) overlays, per verdict:
 
 - `outcome`: when the verdict has outcome children, the outcome of the one
   in effect: latest timestamp (`created_at`, as an aware datetime, naive
@@ -259,7 +260,7 @@ Uses a lookup dict, not regex.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save a component's processing state; workers call after each cycle for crash recovery. The whole JSON object is stored, whatever its keys, replacing the previous one. 422 `invalid_json` for a body that is not an object, nests objects and arrays more than 512 levels, holds NaN/Infinity, or holds text that is not valid Unicode (a lone surrogate); 422 `reserved_key` for a top-level `component` key (GET adds it). A refused PUT leaves the stored state as it was. Each stored PUT logs `component_state_stored` with `component` and `bytes`; there is no size cap. |
+| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save a component's processing state; workers call after each cycle for crash recovery. The whole JSON object is stored, whatever its keys, replacing the previous one. 422 `invalid_json` for a body that is not an object, nests objects and arrays more than 512 levels, holds NaN/Infinity, or holds text that is not valid Unicode (a lone surrogate); 422 `reserved_key` for a top-level `component` key (GET adds it). A refused PUT leaves the stored state as it was. Each stored PUT logs `component_state_stored` with `component` and `bytes`; there is no size cap. A save may name the lease it is made under, `?lease=&holder=`: 409 `lease_not_held` (`detail` `{name, holder, expires_at}` of the lease as it stands, the last two null when no one holds it), writing nothing, unless that holder has it as the state is written; one parameter without the other is 422 `missing_fields`, either over 256 characters 422 `invalid_parameter`. A save that names no lease is not checked [opensrm-3fw1]. |
 | `GET` | `/component-state/{component}` | 200 the stored object plus `component` \| 404 not_found — workers restore on startup to resume from last checkpoint. A row written by 4.0.x or earlier and not since reads as `{component, last_cursor, hysteresis_state, dedup_cache}`. |
 
 ### Suppressions
@@ -273,7 +274,7 @@ Uses a lookup dict, not regex.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `GET` | `/manifests` | list of all loaded manifests as dicts (name, team, tier, type, namespace, source_format, slos, judgment_thresholds, dependencies, contracts, and `ownership` `{runbook, documentation}` when the manifest names either). Each SLO carries `indicator_query` and a ratio SLO's `good_query` / `total_query` / `bad_query` when the parser set them [opensrm-tko8.3, opensrm-hyfe]. Each dependency is `{name, type, critical}`, plus `slo` `{availability, latency_p99}` holding only the guarantees the manifest sets (v2 `expected_availability` / `expected_latency_p99`). A v2 dependency with no `type` key takes its kind from the entity ref: `resource` for a `resource:` ref, else `api` [opensrm-lvgx]. Availability is served only as a 0-1 ratio: a legacy-format percentage is divided by 100 [opensrm-2rdw]; a value of another type, an srm/v1 percentage, or anything outside 0-1 (an int too large for a float included) is left out and logged [opensrm-sxur, opensrm-sgyg]. |
+| `GET` | `/manifests` | list of all loaded manifests as dicts (name, team, tier, type, namespace, source_format, slos, judgment_thresholds, dependencies, contracts, and `ownership` `{runbook, documentation}` when the manifest names either). Each SLO carries `indicator_query` and a ratio SLO's `good_query` / `total_query` / `bad_query` when the parser set them [opensrm-tko8.3, opensrm-hyfe], and its latency bound, `threshold_ms`, when it declares one: with `slo_type` `latency`, `target` is the percentage of requests to finish within it [opensrm-m88zk]. Each dependency is `{name, type, critical}`, plus `slo` `{availability, latency_p99}` holding only the guarantees the manifest sets (v2 `expected_availability` / `expected_latency_p99`). A v2 dependency with no `type` key takes its kind from the entity ref: `resource` for a `resource:` ref, else `api` [opensrm-lvgx]. Availability is served only as a 0-1 ratio: a legacy-format percentage is divided by 100 [opensrm-2rdw]; a value of another type, an srm/v1 percentage, or anything outside 0-1 (an int too large for a float included) is left out and logged [opensrm-sxur, opensrm-sgyg]. |
 | `GET` | `/manifests/{service_name}` | single manifest dict \| 404 not_found. |
 | `POST` | `/manifests/-/reload` | 200 `{changed: [...], total: N}` — triggers `catalogue.poll()`, returns changed service names and new total count. |
 
@@ -426,7 +427,8 @@ Core-specific methods (not on the VerdictStore ABC):
   null, or a list of entries common's `Relation` accepts; `POST /verdicts`
   returns that as 422 `verdict_invalid` with `fields: ["relations"]`.
 - `get_verdict(id)` → `dict | None` — with the derived outcome state
-  (above); `query_verdicts`, `ancestors_of` and `descendants_of` derive too.
+  (above); `query_verdicts`, `ancestors_of`, `descendants_of` and
+  `referrers_of` derive too.
 - `query_verdicts(*, service, verdict_type, created_after,
   created_before, limit=100, order="desc")` → `list[dict]` — ordered by
   `created_at` then `id`, newest first unless `order="asc"`; any other
@@ -444,9 +446,12 @@ Core-specific methods (not on the VerdictStore ABC):
   opensrm-brms).
 - `relations_to(target_id, kinds=None)` → `list[dict]` — relation rows
   (`source_id`, `kind`, `target_id`, `target_kind`) naming the target,
-  optionally only of `kinds`; ordered by `source_id`, `kind`. No HTTP
-  route yet: its first consumers are core's own outcome and override
-  paths (opensrm-5lo1, opensrm-9pz6).
+  optionally only of `kinds`; ordered by `source_id`, `kind`. These
+  are index rows, for a verdict or an assessment, whether or not core
+  stores it; `referrers_of` returns the verdicts themselves.
+- `referrers_of(verdict_id, kinds=None)` → `list[dict]` — the verdicts
+  holding such a relation to the verdict, by `created_at` then `id`
+  [opensrm-62qy].
 - `record_override(verdict_id, override, build_child)` → one of
   `OVERRIDE_RECORDED` / `OVERRIDE_REPLAYED` / `OVERRIDE_CONFLICT` /
   `OVERRIDE_NOT_OPEN` / `OVERRIDE_NOT_FOUND` [opensrm-9pz6] — the check
@@ -506,14 +511,19 @@ Core-specific methods (not on the VerdictStore ABC):
 - `get_stuck_action_requests(threshold_seconds=60)` → `list[dict]` —
   action_request verdicts older than cutoff with no case referencing
   them via `underlying_verdict`.
-- `put_component_state(component, state)` → `int` (stored bytes) /
+- `put_component_state(component, state, lease=None)` → `int` (stored bytes) /
   `get_component_state(component)` → `dict | None`. The whole object
   round-trips exactly; the read adds `component`. Through 4.0.x only
   `last_cursor`, `hysteresis_state` and `dedup_cache` were kept and every
   other key was dropped with a 200, so no worker module restored state
   [opensrm-youu]. `InvalidComponentState` (`code`: `not_an_object`,
   `reserved_key`, `not_json`) for a state that could not be returned as
-  sent; nothing is written. A state may nest at most
+  sent; nothing is written. `lease=(name, holder)` raises `LeaseNotHeld`
+  (`current`: the lease's row, or None when no one holds it) unless that
+  holder has the lease, read with the clock inside the write transaction
+  [opensrm-3fw1]. A holder names a process, not one term of the lease: a
+  process that loses the lease and takes it again can still finish a save
+  it began in its first term. A state may nest at most
   `MAX_COMPONENT_STATE_DEPTH` (512) levels of objects and arrays. The check
   walks with a list, so the interpreter's recursion limit, which differs
   between Python versions, never decides what is accepted: before the limit
@@ -523,7 +533,10 @@ Core-specific methods (not on the VerdictStore ABC):
   The endpoint logs `component_state_stored` (`component`, `bytes`) at
   info for every stored PUT. Workers PUT once per module per cycle, so
   expect it at that rate: it is there to choose a size cap from
-  (opensrm-youu); lower the level or sample it once a cap exists.
+  (opensrm-youu); lower the level or sample it once a cap exists. A save
+  refused for its lease logs `component_state_lease_not_held` (`component`,
+  `lease`, `holder` as the save named it, `held_by` or null) at warning
+  [opensrm-3fw1].
 - `_migrate()` runs in `_init_schema` after the `CREATE TABLE IF NOT
   EXISTS` script, which does not alter a table that exists. It adds
   `component_state.state` to a database created by 4.0.x, inside a write
@@ -603,6 +616,10 @@ Core-specific methods (not on the VerdictStore ABC):
   422 or `InvalidComponentState`, and the state stored before stays),
   TestStoredSizeIsLogged. The per-module round trip is the front door's
   seam test (opensrm-gjf0).
+- `test_component_state_lease.py` (opensrm-3fw1) — a save naming a lease is
+  stored while its holder has it and 409 in every other state the lease can
+  be in, the stored row untouched; half a claim is 422; the lease and the
+  clock are read after the write lock is taken.
 - `test_component_state_migration.py` (opensrm-youu) — opens a copy of
   `tests/fixtures/released-4.0.12.sqlite3`, a database written by the
   published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the
@@ -699,6 +716,10 @@ Core-specific methods (not on the VerdictStore ABC):
   input, equal-timestamp paging, ref-form services, the 1.6.0 → 1.7.0
   upgrade from `tests/fixtures/released-4.3.0.sqlite3`; the route
   contract, envelope and raw, truncation against the capped limit.
+- `test_verdict_referrers.py` (opensrm-62qy) — GET /verdicts/{id}/referrers:
+  each relation kind, several and all; what is not a reference (a parent id,
+  an assessment of the same id, a second hop); order, no limit, and each
+  verdict as its own route returns it.
 - `test_relations.py` (opensrm-gz58) — the ruling's relation table vs
   common's, indexing by kind, malformed relations (store and POST),
   retention by kind, the kept-set closure (TestRetentionClosure,

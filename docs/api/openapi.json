@@ -672,6 +672,90 @@
         }
       }
     },
+    "/verdicts/{verdict_id}/referrers": {
+      "get": {
+        "summary": "Get the verdicts naming a verdict by a relation",
+        "description": "Returns the verdicts whose ``relations`` name this one, oldest first (``created_at``, then ``id``): an operator's note by ``annotates``, an outcome by ``outcome_of``, an override by ``reverses``. One that names it by several kinds comes once. ``parent_ids`` is not read: that is the chain, which ``/descendants`` walks. The list has no ``limit``. It leaves out a verdict an older core stored that no JSON response can carry (opensrm-68mwp). An id no verdict names, known or not, is an empty list (opensrm-62qy).",
+        "operationId": "getVerdictReferrers",
+        "tags": [
+          "verdicts"
+        ],
+        "parameters": [
+          {
+            "name": "verdict_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Verdict id the relations name."
+          },
+          {
+            "name": "kinds",
+            "in": "query",
+            "required": false,
+            "description": "Only relations of these kinds, repeated or comma-separated; absent means every kind. An unknown kind is 422.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "annotates",
+                  "cause",
+                  "evidence",
+                  "outcome_of",
+                  "reverses",
+                  "trigger"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Array of verdict records (possibly empty).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Verdict"
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "``invalid_parameter``: ``kinds`` names no kind, or an unknown one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Opaque internal_error from the store layer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/verdicts/{verdict_id}/outcome": {
       "post": {
         "summary": "Resolve a verdict's outcome (lineage-style)",
@@ -3174,7 +3258,7 @@
     "/component-state/{component}": {
       "put": {
         "summary": "Persist component state",
-        "description": "Workers PUT a JSON object after each cycle so they can resume after a crash. The object's shape is the worker's: core stores all of it, replacing what the component stored before, and GET returns it as sent. A body that is not an object, that has a top-level ``component`` key (GET adds that key), that nests objects and arrays more than 512 levels deep, that holds NaN or Infinity, or that holds text which is not valid Unicode (a lone surrogate) is refused with 422, and the previously stored state stays.",
+        "description": "Workers PUT a JSON object after each cycle so they can resume after a crash. The object's shape is the worker's: core stores all of it, replacing what the component stored before, and GET returns it as sent. A body that is not an object, that has a top-level ``component`` key (GET adds that key), that nests objects and arrays more than 512 levels deep, that holds NaN or Infinity, or that holds text which is not valid Unicode (a lone surrogate) is refused with 422, and the previously stored state stays.\n\nA save may name the lease it is made under, with ``lease`` and ``holder``. It is then stored only if that holder has that lease as the state is written, by core's clock, and is otherwise refused with 409. So a process that lost its lease cannot overwrite the state its successor saved. A holder names a process, not one term of the lease: a process that takes the lease again can still finish a save it began in its first term. Saving does not renew the lease. A save that names no lease is not checked (opensrm-3fw1).",
         "operationId": "putComponentState",
         "tags": [
           "component-state"
@@ -3187,6 +3271,28 @@
             "description": "Component name identifying the worker.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "lease",
+            "in": "query",
+            "required": false,
+            "description": "The named lease (``/leases/{name}``) this save is made under. Needs ``holder``.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "holder",
+            "in": "query",
+            "required": false,
+            "description": "Who the save says holds ``lease``, as it named itself when it took it. Needs ``lease``.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
             }
           }
         ],
@@ -3224,8 +3330,18 @@
               }
             }
           },
+          "409": {
+            "description": "``lease_not_held``: ``holder`` does not have ``lease`` (never taken, released, expired, or another's). ``detail`` is ``{name, holder, expires_at}`` of the lease as it stands, the last two null when no one holds it. Nothing is written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "The body cannot be stored and returned as sent: ``invalid_json`` (not JSON, not an object, nested more than 512 levels, holding NaN or Infinity, or holding text that is not valid Unicode) or ``reserved_key`` (a top-level ``component`` key). Nothing is written.",
+            "description": "The body cannot be stored and returned as sent: ``invalid_json`` (not JSON, not an object, nested more than 512 levels, holding NaN or Infinity, or holding text that is not valid Unicode) or ``reserved_key`` (a top-level ``component`` key). Or ``missing_fields`` (one of ``lease`` and ``holder`` without the other, or blank) or ``invalid_parameter`` (either over 256 characters). Nothing is written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4210,6 +4326,11 @@
             "items": {
               "type": "object",
               "properties": {
+                "threshold_ms": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "A latency bound in milliseconds. When ``slo_type`` is ``latency``, ``target`` is the percentage of requests to finish within it. From the ``opensrm.nthlayer.io/latency-threshold`` annotation (v2) or ``threshold_ms`` (legacy); absent when the SLO declares none (opensrm-m88zk)."
+                },
                 "indicator_query": {
                   "type": "string"
                 },

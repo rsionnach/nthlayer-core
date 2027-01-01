@@ -274,6 +274,12 @@ def manifest_to_dict(m: ReliabilityManifest) -> dict[str, Any]:
         }
         if slo.judgment_type:
             slo_dict["judgment_type"] = slo.judgment_type
+        # The bound a latency SLO's target is a share under: v2's
+        # latency-threshold annotation or the legacy format's threshold_ms.
+        # Both parsers refuse one that is not a finite number above zero
+        # [opensrm-m88zk].
+        if slo.threshold_ms is not None:
+            slo_dict["threshold_ms"] = slo.threshold_ms
         if slo.indicator_query:
             slo_dict["indicator_query"] = slo.indicator_query
         # The ratio's own sources (an OpenSLO ratioMetric's good or bad over

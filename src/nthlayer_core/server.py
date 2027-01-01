@@ -39,6 +39,7 @@ from nthlayer_common.overrides import (
     build_override,
 )
 from nthlayer_common.verdicts.models import (
+    VALID_RELATION_KINDS,
     Judgment,
     Outcome,
     Override,
@@ -80,6 +81,7 @@ from nthlayer_core.store import (
     RecordConflict,
     ChangeConflict,
     InvalidComponentState,
+    LeaseNotHeld,
     Noncanonical,
     Store,
     child_value_problem,
@@ -300,6 +302,9 @@ def _validate_record(
 #: the value as ``maximum: 1000`` on each affected parameter. Bump in lockstep
 #: with the spec ``maximum`` annotations.
 LIMIT_CAP = 1000
+
+#: The kinds ``GET /verdicts/{id}/referrers`` takes, in the order its 422 names them.
+RELATION_KINDS = tuple(sorted(VALID_RELATION_KINDS))
 
 
 def _parse_int_param(
@@ -653,6 +658,19 @@ async def get_verdict_descendants(request: Request) -> JSONResponse:
     store = _get_store()
     descendants = store.descendants_of(vid)
     return JSONResponse(descendants)
+
+
+async def get_verdict_referrers(request: Request) -> JSONResponse:
+    """The verdicts naming this one by a typed relation, oldest first, only
+    of ``kinds`` when given [opensrm-62qy]."""
+    vid = request.path_params["verdict_id"]
+    kinds, err = _parse_names(request.query_params, "kinds", RELATION_KINDS)
+    if err:
+        return err
+    try:
+        return JSONResponse(_get_store().referrers_of(vid, kinds))
+    except Exception as e:
+        return _store_error_response("get_verdict_referrers", e, verdict_id=vid)
 
 
 # The producer named on the outcome_resolution children core writes.
@@ -1548,9 +1566,9 @@ LEASE_HOLDER_MAX = 256
 LEASE_NAME_MAX = 256
 
 
-def _lease_name_error(name: str) -> JSONResponse | None:
+def _lease_name_error(name: str, param: str = "name") -> JSONResponse | None:
     if len(name) > LEASE_NAME_MAX:
-        return _invalid_parameter("name", f"at most {LEASE_NAME_MAX} characters")
+        return _invalid_parameter(param, f"at most {LEASE_NAME_MAX} characters")
     return None
 
 
@@ -1565,6 +1583,16 @@ def _lease_held(row: dict) -> JSONResponse:
     return JSONResponse(
         {"error": "lease_held", "detail": {
             "name": row["name"], "holder": row["holder"], "expires_at": row["expires_at"]}},
+        status_code=409,
+    )
+
+
+def _lease_not_held(name: str, current: dict | None) -> JSONResponse:
+    """A write's claim on ``name`` fails; ``current`` is who holds it, if anyone."""
+    row = current or {}
+    return JSONResponse(
+        {"error": "lease_not_held", "detail": {
+            "name": name, "holder": row.get("holder"), "expires_at": row.get("expires_at")}},
         status_code=409,
     )
 
@@ -1875,6 +1903,21 @@ async def get_suppressions(request: Request) -> JSONResponse:
     return JSONResponse(results)
 
 
+def _claimed_lease(params) -> tuple[tuple[str, str] | None, JSONResponse | None]:
+    """The ``(lease, holder)`` a save names, or None when it names neither.
+
+    Half a claim is refused, never read as none: that would store the save
+    unchecked."""
+    if "lease" not in params and "holder" not in params:
+        return None, None
+    name, holder = params.get("lease"), params.get("holder")
+    if name is None or not name.strip():
+        return None, JSONResponse(
+            {"error": "missing_fields", "detail": {"fields": ["lease"]}}, status_code=422)
+    err = _lease_name_error(name, "lease") or _lease_holder_error(holder)
+    return (None, err) if err else ((name, holder), None)
+
+
 async def put_component_state(request: Request) -> JSONResponse:
     """Save a component's processing state: the whole JSON object, as sent.
 
@@ -1884,15 +1927,28 @@ async def put_component_state(request: Request) -> JSONResponse:
     ``component`` key (GET adds it), nests objects and arrays more than
     MAX_COMPONENT_STATE_DEPTH (512) levels, holds NaN or Infinity, or holds
     text that is not valid Unicode (a lone surrogate).
+
+    A save that names its ``lease`` and ``holder`` is refused with 409
+    ``lease_not_held`` unless that holder has the lease as the state is
+    written [opensrm-3fw1].
     """
     component = request.path_params["component"]
+    lease, err = _claimed_lease(request.query_params)
+    if err:
+        return err
     body, err = await _parse_json_body(request, check_sendable=False)
     if err:
         return err
 
     store = _get_store()
     try:
-        stored_bytes = store.put_component_state(component, body, recorded_by=_principal_name(request))
+        stored_bytes = store.put_component_state(
+            component, body, recorded_by=_principal_name(request), lease=lease)
+    except LeaseNotHeld as exc:
+        logger.warning(
+            "component_state_lease_not_held", component=component, lease=exc.name,
+            holder=lease[1], held_by=(exc.current or {}).get("holder"))
+        return _lease_not_held(exc.name, exc.current)
     except InvalidComponentState as exc:
         if exc.code == "reserved_key":
             return JSONResponse(
@@ -1903,6 +1959,8 @@ async def put_component_state(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": "invalid_json", "detail": {"message": str(exc)}}, status_code=422
         )
+    except Exception as e:
+        return _store_error_response("put_component_state", e, component=component)
     # No size cap (opensrm-youu): the size is logged so one can be chosen.
     logger.info("component_state_stored", component=component, bytes=stored_bytes)
     return JSONResponse({"ok": True, "component": component}, status_code=200)
@@ -1953,6 +2011,7 @@ routes = [
     Route("/verdicts/{verdict_id}", get_verdict, methods=["GET"]),
     Route("/verdicts/{verdict_id}/ancestors", get_verdict_ancestors, methods=["GET"]),
     Route("/verdicts/{verdict_id}/descendants", get_verdict_descendants, methods=["GET"]),
+    Route("/verdicts/{verdict_id}/referrers", get_verdict_referrers, methods=["GET"]),
     Route("/verdicts/{verdict_id}/outcome", post_verdict_outcome, methods=["POST"]),
     Route("/verdicts/{verdict_id}/override", post_verdict_override, methods=["POST"]),
     # Assessments

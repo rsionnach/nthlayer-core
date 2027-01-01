@@ -39,7 +39,7 @@ Core exposes the following resources. All responses are JSON. Verdicts are immut
 
 | Resource | Endpoints |
 |---|---|
-| Verdicts | `POST /verdicts`, `GET /verdicts`, `GET /verdicts/{id}`, `GET /verdicts/{id}/ancestors`, `GET /verdicts/{id}/descendants`, `POST /verdicts/{id}/outcome` |
+| Verdicts | `POST /verdicts`, `GET /verdicts`, `GET /verdicts/{id}`, `GET /verdicts/{id}/ancestors`, `GET /verdicts/{id}/descendants`, `GET /verdicts/{id}/referrers` (by typed relation; opensrm-62qy), `POST /verdicts/{id}/outcome` |
 | Assessments | `POST /assessments`, `GET /assessments`, `GET /assessments/{id}` |
 | Deploy and config changes | `POST /changes`, `GET /changes` |
 | Change feed | `GET /events` (rows after a `seq` cursor, each with its record on `include=record`, long-poll with `wait`; opensrm-8fn6) |
@@ -47,7 +47,7 @@ Core exposes the following resources. All responses are JSON. Verdicts are immut
 | Cases | `POST /cases`, `GET /cases`, `GET /cases/{id}`, `PUT /cases/{id}/lease`, `DELETE /cases/{id}/lease`, `PUT /cases/{id}/resolve` |
 | Change freezes | `POST /change-freezes`, `GET /change-freezes`, `PUT /change-freezes/{name}/lift` |
 | Heartbeats | `POST /heartbeats`, `GET /heartbeats` |
-| Component state | `PUT /component-state/{component}`, `GET /component-state/{component}` |
+| Component state | `PUT /component-state/{component}` (checked against a named lease with `?lease=&holder=`; opensrm-3fw1), `GET /component-state/{component}` |
 | Suppressions | `POST /suppressions`, `GET /suppressions` |
 | Manifests | `GET /manifests`, `GET /manifests/{service}`, `POST /manifests/-/reload` |
 | Monitoring | `GET /monitoring/stuck-action-requests` |
