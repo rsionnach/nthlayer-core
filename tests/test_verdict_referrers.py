@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import asdict
+from itertools import combinations, product
 
 import pytest
 import structlog
@@ -25,6 +26,8 @@ from nthlayer_core.store import Store
 
 # verdict-wire-shape.md decision 3's table, in name order.
 ALL_KINDS = ["annotates", "cause", "evidence", "outcome_of", "reverses", "trigger"]
+# The same notes, asked for with and without ``kinds``.
+EITHER_WAY = ["", "?kinds=annotates"]
 
 
 @pytest.fixture
@@ -131,6 +134,26 @@ class TestWhichVerdicts:
         assert await _ids(client, "/verdicts/x/referrers") == ["names-verdict"]
         assert await _ids(client, "/verdicts/x/referrers?kinds=evidence") == ["names-verdict"]
 
+    async def test_one_relation_must_meet_every_condition(self, client, store):
+        """A verdict may hold several relations. It names x as evidence when
+        one of them does, not when one names x and another is evidence. Every
+        pair of relations of the two kinds that may name an assessment too,
+        against the rule read off the verdict itself."""
+        each = [Relation(kind=k, id=t, target_kind=tk) for k, t, tk in product(
+            ("evidence", "trigger"), ("x", "y"), ("assessment", "verdict"))]
+        held = {f"v{n:02}": pair for n, pair in enumerate(combinations(each, 2))}
+        assert len(held) == 28
+        for vid, pair in held.items():
+            store.put_verdict({**_verdict(vid), "relations": [asdict(r) for r in pair]})
+        for target, kinds in product(
+                ("x", "y"), (("evidence",), ("trigger",), ("evidence", "trigger"), None)):
+            expected = [vid for vid, pair in held.items() if any(
+                r.id == target and r.target_kind == "verdict"
+                and (kinds is None or r.kind in kinds) for r in pair)]
+            assert 0 < len(expected) < 28
+            query = f"?kinds={','.join(kinds)}" if kinds else ""
+            assert await _ids(client, f"/verdicts/{target}/referrers{query}") == expected
+
     async def test_a_verdict_core_does_not_hold(self, client, store):
         """An evidence relation does not keep its target, so a verdict can
         outlive the one it names: still found, and an unknown id is empty."""
@@ -158,24 +181,26 @@ class TestWhichVerdicts:
         assert await _ids(client, "/verdicts/target/referrers") == expected
         assert await _ids(client, "/verdicts/target/referrers?kinds=annotates") == expected
 
-    async def test_none_is_dropped_however_many(self, client, store):
+    @pytest.mark.parametrize("query", EITHER_WAY)
+    async def test_none_is_dropped_however_many(self, client, store, query):
         """No limit, so more than a list's default (100) and cap (1000)."""
         store.put_verdict(_verdict("target"))
         for n in range(1001):
             store.put_verdict(_verdict(f"n-{n:04}", ("annotates", "target")))
-        assert await _ids(client, "/verdicts/target/referrers?kinds=annotates") == [
+        assert await _ids(client, f"/verdicts/target/referrers{query}") == [
             f"n-{n:04}" for n in range(1001)]
 
 
 class TestWhatEachCarries:
-    async def test_each_is_the_verdict_its_own_route_returns(self, client, store):
+    @pytest.mark.parametrize("query", EITHER_WAY)
+    async def test_each_is_the_verdict_its_own_route_returns(self, client, store, query):
         """Whole, and with the outcome in effect: an overridden note is one."""
         store.put_verdict(_verdict("target"))
         store.put_verdict(_verdict("note", ("annotates", "target")))
         store.put_verdict(_verdict("plain", ("annotates", "target")))
         r = await client.post("/verdicts/note/outcome", json={"outcome_status": "confirmed"})
         assert r.status_code == 201
-        served = (await client.get("/verdicts/target/referrers")).json()
+        served = (await client.get(f"/verdicts/target/referrers{query}")).json()
         assert [v["id"] for v in served] == ["note", "plain"]
         assert served == [(await client.get(f"/verdicts/{v['id']}")).json() for v in served]
         assert served[0]["outcome"]["status"] == "confirmed"
@@ -196,7 +221,8 @@ class TestWhatEachCarries:
         assert await _ids(client, "/verdicts/overridden/referrers?kinds=reverses") == [
             "override-overridden"]
 
-    async def test_one_no_response_can_carry_is_left_out(self, client, store):
+    @pytest.mark.parametrize("query", EITHER_WAY)
+    async def test_one_no_response_can_carry_is_left_out(self, client, store, query):
         """As in the other lists: a row an older core stored [opensrm-68mwp]."""
         store.put_verdict(_verdict("target"))
         for vid in ("bad", "good"):
@@ -204,7 +230,7 @@ class TestWhatEachCarries:
         content = json.dumps({**_verdict("bad", ("annotates", "target")), "x": float("nan")})
         store._get_conn().execute(
             "UPDATE verdicts SET content = ? WHERE id = 'bad'", (content,))
-        assert await _ids(client, "/verdicts/target/referrers") == ["good"]
+        assert await _ids(client, f"/verdicts/target/referrers{query}") == ["good"]
 
     async def test_the_list_validates_against_the_spec(self, client, store):
         _one_of_each_kind(store)

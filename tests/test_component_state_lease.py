@@ -111,9 +111,20 @@ def _only_another_lease(store):
     store.acquire_named_lease("workers:learn", MINE, 30)
 
 
+def _expired_while_another_is_held(store):
+    _expired(store)
+    _only_another_lease(store)
+
+
+def _taken_over_while_another_is_held(store):
+    _taken_over(store)
+    _only_another_lease(store)
+
+
 HELD = [_taken, _renewed, _taken_again_after_expiry]
 HELD_BY_NO_ONE = [_never_taken, _released, _expired, _taken_over_then_released,
-                  _taken_over_then_expired, _only_another_lease]
+                  _taken_over_then_expired, _only_another_lease,
+                  _expired_while_another_is_held]
 
 
 def _name(state) -> str:
@@ -143,10 +154,12 @@ class TestSave:
         assert _row(store) == before
         assert logs == [REFUSED | {"held_by": None}]
 
-    async def test_a_lease_another_holds_is_409_naming_them(self, client, store):
+    @pytest.mark.parametrize(
+        "state", [_taken_over, _taken_over_while_another_is_held], ids=_name)
+    async def test_a_lease_another_holds_is_409_naming_them(self, client, store, state):
         store.put_component_state("respond", OLD, recorded_by="first")
         before = _row(store)
-        _taken_over(store)
+        state(store)
         lease = store.get_named_lease(LEASE)
         with structlog.testing.capture_logs() as logs:
             r = await client.put(URL, params=NAMED, json=NEW)
