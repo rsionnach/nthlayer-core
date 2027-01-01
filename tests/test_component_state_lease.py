@@ -8,6 +8,7 @@ calls themselves, or by moving its expiry into the past as time would.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -349,14 +350,32 @@ def test_a_lease_has_lapsed_at_its_expiry_instant(store, monkeypatch, ahead, sto
     assert (store.get_component_state("respond") is not None) is stored
 
 
+@pytest.mark.parametrize("body", [
+    json.dumps(NEW), "{}", '{"component": "respond"}', "[]", "null", "{", "",
+    '{"cursor": NaN}', '{"cursor": "\\ud800"}', '{"a":' * 513 + "1" + "}" * 513,
+], ids=["stored", "empty-state", "reserved-key", "list", "null", "cut-off", "no-body", "nan",
+        "surrogate", "too-deep"])
+async def test_a_save_under_its_lease_is_otherwise_the_same_save(client, store, body):
+    """Same answer, same log, same state stored as the one that names none."""
+    _taken(store)
+    seen = []
+    for params in ({}, NAMED):
+        store.put_component_state("respond", OLD)
+        with structlog.testing.capture_logs() as logs:
+            r = await client.put(URL, params=params, content=body)
+        seen.append((r.status_code, r.json(), logs, _row(store)))
+    assert seen[0] == seen[1]
+
+
+@pytest.mark.parametrize("params", [{}, NAMED], ids=["no-lease", "lease"])
 @pytest.mark.parametrize("error", [sqlite3.OperationalError, sqlite3.DatabaseError, RuntimeError])
-async def test_a_store_failure_is_core_s_own_500(client, store, monkeypatch, error):
+async def test_a_store_failure_is_core_s_own_500(client, store, monkeypatch, error, params):
     def boom(*_args, **_kwargs):
         raise error("UNDISCLOSED")
 
     monkeypatch.setattr(store, "put_component_state", boom)
     with structlog.testing.capture_logs() as logs:
-        r = await client.put(URL, json=NEW)
+        r = await client.put(URL, params=params, json=NEW)
     assert [(e["event"], e["handler"], e["component"]) for e in logs] == [
         ("core_store_error", "put_component_state", "respond")]
     assert r.status_code == 500

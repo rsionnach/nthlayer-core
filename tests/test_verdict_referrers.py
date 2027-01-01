@@ -243,14 +243,16 @@ class TestWhatEachCarries:
         kinds = next(p for p in op["parameters"] if p["name"] == "kinds")
         assert sorted(kinds["schema"]["items"]["enum"]) == ALL_KINDS
 
+    @pytest.mark.parametrize("query", EITHER_WAY)
     @pytest.mark.parametrize("error", [sqlite3.OperationalError, sqlite3.DatabaseError, RuntimeError])
-    async def test_a_store_failure_is_core_s_own_500(self, client, store, monkeypatch, error):
+    async def test_a_store_failure_is_core_s_own_500(
+            self, client, store, monkeypatch, error, query):
         def boom(*_args, **_kwargs):
             raise error("UNDISCLOSED")
 
         monkeypatch.setattr(store, "referrers_of", boom)
         with structlog.testing.capture_logs() as logs:
-            r = await client.get("/verdicts/target/referrers")
+            r = await client.get(f"/verdicts/target/referrers{query}")
         assert [(e["event"], e["handler"], e["verdict_id"]) for e in logs] == [
             ("core_store_error", "get_verdict_referrers", "target")]
         assert r.status_code == 500
