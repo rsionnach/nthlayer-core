@@ -138,9 +138,11 @@ class TestWhichVerdicts:
         assert await _ids(client, "/verdicts/pruned/referrers") == ["kept"]
         assert await _ids(client, "/verdicts/never/referrers") == []
 
-    async def test_oldest_first_then_by_id(self, client, store):
+    @pytest.mark.parametrize("analyzed", [False, True], ids=["fresh", "analyzed"])
+    async def test_oldest_first_then_by_id(self, client, store, analyzed):
         """By instant, not by the text sent: 11:30+02:00 is 09:30 UTC. Of
-        whatever type and service, in the one order."""
+        whatever type and service, in the one order. SQLite reads a fresh
+        table in id order, and one it has statistics for as it was written."""
         store.put_verdict(_verdict("target"))
         for vid, at, type_, service in (
             ("a-late", "2027-01-01T10:00:01+00:00", "operator_note", "checkout"),
@@ -150,6 +152,8 @@ class TestWhichVerdicts:
         ):
             store.put_verdict(_verdict(
                 vid, ("annotates", "target"), at=at, type=type_, service=service))
+        if analyzed:
+            store._get_conn().execute("ANALYZE")
         expected = ["z-early", "b-tie", "c-tie", "a-late"]
         assert await _ids(client, "/verdicts/target/referrers") == expected
         assert await _ids(client, "/verdicts/target/referrers?kinds=annotates") == expected

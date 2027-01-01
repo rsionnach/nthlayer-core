@@ -1171,19 +1171,30 @@ class TestLatencyBound:
             100, "absent", 3000]
         assert listed["payment-v2"]["slos"][2]["good_query"] == GOOD
 
-    async def test_a_legacy_threshold_is_served_too(self, client, catalogue, specs_dir):
-        """The legacy format's own key, as common's critical-api template has it."""
+    @pytest.mark.parametrize("name, bound, slo_type", [
+        ("latency-p95", {"indicator": {
+            "type": "latency", "percentile": 95, "threshold_ms": 250.5}}, "latency"),
+        ("errors-p99", {"threshold_ms": 250.5}, "error_rate"),
+        ("good-requests", {"indicator": {
+            "type": "availability", "threshold_ms": 250.5}}, "availability"),
+    ])
+    async def test_a_legacy_threshold_is_served_too(
+        self, client, catalogue, specs_dir, name, bound, slo_type
+    ):
+        """The legacy format's own key, as common's critical-api template has
+        it. Its slo_type is the indicator's, else read from the name, so an
+        SLO of another type can have a bound too, and it is served."""
         (specs_dir / "legacy-svc.yaml").write_text(yaml.dump({
             "service": {"name": "legacy-svc", "team": "payments", "tier": "critical",
                         "type": "api"},
-            "resources": [{"kind": "SLO", "name": "latency-p95", "spec": {
-                "objective": 95.0, "window": "30d",
-                "indicator": {"type": "latency", "percentile": 95, "threshold_ms": 250.5},
+            "resources": [{"kind": "SLO", "name": name, "spec": {
+                "objective": 95.0, "window": "30d", **bound,
             }}],
         }))
         catalogue.load()
         served = (await client.get("/manifests/legacy-svc")).json()
-        assert [s["threshold_ms"] for s in served["slos"]] == [250.5]
+        assert [(s["slo_type"], s["threshold_ms"]) for s in served["slos"]] == [
+            (slo_type, 250.5)]
         assert not [e.message for e in _manifest_validator().iter_errors(served)]
 
     @pytest.mark.parametrize("value", [0, -1, "500ms", None, True])

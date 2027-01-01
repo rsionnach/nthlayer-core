@@ -166,6 +166,19 @@ class TestSave:
         assert (r.status_code, r.json()["detail"]["holder"]) == (409, MINE)
         assert store.get_component_state("respond") is None
 
+    @pytest.mark.parametrize("name", [
+        LEASE + " ", " " + LEASE, LEASE.upper(), "workers:respond2", "workers:"])
+    async def test_a_lease_is_the_whole_name_as_sent(self, client, store, name):
+        """POST /leases/{name} keeps each of these apart from LEASE."""
+        _taken(store)
+        r = await client.put(URL, params={"lease": name, "holder": MINE}, json=NEW)
+        assert r.status_code == 409
+        assert r.json()["detail"] == {"name": name, "holder": None, "expires_at": None}
+        assert store.get_component_state("respond") is None
+        store.acquire_named_lease(name, MINE, 30)
+        r = await client.put(URL, params={"lease": name, "holder": MINE}, json=NEW)
+        assert r.status_code == 200
+
     async def test_any_component_under_any_lease(self, client, store):
         """Core does not tie a component's name to a lease's."""
         params = {"lease": "nightly", "holder": MINE}
