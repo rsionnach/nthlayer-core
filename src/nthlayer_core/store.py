@@ -349,6 +349,16 @@ class InvalidComponentState(ValueError):
         self.code = code
 
 
+class LeaseNotHeld(Exception):
+    """A write named a lease its holder does not have. ``current`` is the
+    lease's row when another holds it, None when no one does."""
+
+    def __init__(self, name: str, current: dict[str, Any] | None):
+        super().__init__(f"lease {name!r} is not held by the caller")
+        self.name = name
+        self.current = current
+
+
 # GET /component-state adds this key to the stored body.
 COMPONENT_STATE_RESERVED_KEY = "component"
 
@@ -1775,7 +1785,11 @@ class Store(VerdictStore):
 
     def get_named_lease(self, name: str) -> dict[str, Any] | None:
         """The lease ``name`` while someone holds it; None once it expired."""
-        row = self._get_conn().execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
+        return self._live_lease(self._get_conn(), name)
+
+    @staticmethod
+    def _live_lease(conn: sqlite3.Connection, name: str) -> dict[str, Any] | None:
+        row = conn.execute("SELECT * FROM leases WHERE name = ?", (name,)).fetchone()
         if row is None or row["expires_at"] <= _now_key():
             return None
         return dict(row)
@@ -2089,6 +2103,7 @@ class Store(VerdictStore):
 
     def put_component_state(
         self, component: str, state: dict[str, Any], *, recorded_by: str | None = None,
+        lease: tuple[str, str] | None = None,
     ) -> int:
         """Store a component's state, replacing what it stored before, and
         return the stored size in bytes.
@@ -2104,6 +2119,12 @@ class Store(VerdictStore):
 
         ``recorded_by`` goes in its own column, never into the stored body:
         get_component_state hands the body back to the component as sent.
+
+        ``lease`` is ``(name, holder)`` of the named lease the save is made
+        under. LeaseNotHeld, writing nothing, when that holder does not have
+        it: decided in the write transaction, on the clock read there, so a
+        save that waited for the lock is judged as it is written
+        [opensrm-3fw1].
         """
         if not isinstance(state, dict):
             raise InvalidComponentState(
@@ -2136,6 +2157,11 @@ class Store(VerdictStore):
                 "not_json", "component state is nested too deeply to store"
             ) from exc
         with self.write_transaction() as conn:
+            if lease is not None:
+                name, holder = lease
+                current = self._live_lease(conn, name)
+                if current is None or current["holder"] != holder:
+                    raise LeaseNotHeld(name, current)
             conn.execute(
                 "INSERT OR REPLACE INTO component_state (component, state, recorded_by) "
                 "VALUES (?, ?, ?)",

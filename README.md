@@ -47,7 +47,7 @@ Core exposes the following resources. All responses are JSON. Verdicts are immut
 | Cases | `POST /cases`, `GET /cases`, `GET /cases/{id}`, `PUT /cases/{id}/lease`, `DELETE /cases/{id}/lease`, `PUT /cases/{id}/resolve` |
 | Change freezes | `POST /change-freezes`, `GET /change-freezes`, `PUT /change-freezes/{name}/lift` |
 | Heartbeats | `POST /heartbeats`, `GET /heartbeats` |
-| Component state | `PUT /component-state/{component}`, `GET /component-state/{component}` |
+| Component state | `PUT /component-state/{component}` (checked against a named lease with `?lease=&holder=`; opensrm-3fw1), `GET /component-state/{component}` |
 | Suppressions | `POST /suppressions`, `GET /suppressions` |
 | Manifests | `GET /manifests`, `GET /manifests/{service}`, `POST /manifests/-/reload` |
 | Monitoring | `GET /monitoring/stuck-action-requests` |

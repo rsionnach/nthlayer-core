@@ -259,7 +259,7 @@ Uses a lookup dict, not regex.
 
 | Method | Path | Response |
 |--------|------|----------|
-| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save a component's processing state; workers call after each cycle for crash recovery. The whole JSON object is stored, whatever its keys, replacing the previous one. 422 `invalid_json` for a body that is not an object, nests objects and arrays more than 512 levels, holds NaN/Infinity, or holds text that is not valid Unicode (a lone surrogate); 422 `reserved_key` for a top-level `component` key (GET adds it). A refused PUT leaves the stored state as it was. Each stored PUT logs `component_state_stored` with `component` and `bytes`; there is no size cap. |
+| `PUT` | `/component-state/{component}` | 200 `{ok: true, component}` — save a component's processing state; workers call after each cycle for crash recovery. The whole JSON object is stored, whatever its keys, replacing the previous one. 422 `invalid_json` for a body that is not an object, nests objects and arrays more than 512 levels, holds NaN/Infinity, or holds text that is not valid Unicode (a lone surrogate); 422 `reserved_key` for a top-level `component` key (GET adds it). A refused PUT leaves the stored state as it was. Each stored PUT logs `component_state_stored` with `component` and `bytes`; there is no size cap. A save may name the lease it is made under, `?lease=&holder=`: 409 `lease_not_held` (`detail` `{name, holder, expires_at}` of the lease as it stands, the last two null when no one holds it), writing nothing, unless that holder has it as the state is written; one parameter without the other is 422 `missing_fields`, either over 256 characters 422 `invalid_parameter`. A save that names no lease is not checked [opensrm-3fw1]. |
 | `GET` | `/component-state/{component}` | 200 the stored object plus `component` \| 404 not_found — workers restore on startup to resume from last checkpoint. A row written by 4.0.x or earlier and not since reads as `{component, last_cursor, hysteresis_state, dedup_cache}`. |
 
 ### Suppressions
@@ -506,14 +506,19 @@ Core-specific methods (not on the VerdictStore ABC):
 - `get_stuck_action_requests(threshold_seconds=60)` → `list[dict]` —
   action_request verdicts older than cutoff with no case referencing
   them via `underlying_verdict`.
-- `put_component_state(component, state)` → `int` (stored bytes) /
+- `put_component_state(component, state, lease=None)` → `int` (stored bytes) /
   `get_component_state(component)` → `dict | None`. The whole object
   round-trips exactly; the read adds `component`. Through 4.0.x only
   `last_cursor`, `hysteresis_state` and `dedup_cache` were kept and every
   other key was dropped with a 200, so no worker module restored state
   [opensrm-youu]. `InvalidComponentState` (`code`: `not_an_object`,
   `reserved_key`, `not_json`) for a state that could not be returned as
-  sent; nothing is written. A state may nest at most
+  sent; nothing is written. `lease=(name, holder)` raises `LeaseNotHeld`
+  (`current`: the lease's row, or None when no one holds it) unless that
+  holder has the lease, read with the clock inside the write transaction
+  [opensrm-3fw1]. A holder names a process, not one term of the lease: a
+  process that loses the lease and takes it again can still finish a save
+  it began in its first term. A state may nest at most
   `MAX_COMPONENT_STATE_DEPTH` (512) levels of objects and arrays. The check
   walks with a list, so the interpreter's recursion limit, which differs
   between Python versions, never decides what is accepted: before the limit
@@ -603,6 +608,10 @@ Core-specific methods (not on the VerdictStore ABC):
   422 or `InvalidComponentState`, and the state stored before stays),
   TestStoredSizeIsLogged. The per-module round trip is the front door's
   seam test (opensrm-gjf0).
+- `test_component_state_lease.py` (opensrm-3fw1) — a save naming a lease is
+  stored while its holder has it and 409 in every other state the lease can
+  be in, the stored row untouched; half a claim is 422; the lease and the
+  clock are read after the write lock is taken.
 - `test_component_state_migration.py` (opensrm-youu) — opens a copy of
   `tests/fixtures/released-4.0.12.sqlite3`, a database written by the
   published 4.0.12 wheel (`tests/fixtures/make_released_db.py`): the

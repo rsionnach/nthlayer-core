@@ -613,7 +613,14 @@ PATHS: dict[str, dict] = {
                 "that key), that nests objects and arrays more than 512 "
                 "levels deep, that holds NaN or Infinity, or that holds text "
                 "which is not valid Unicode (a lone surrogate) is refused "
-                "with 422, and the previously stored state stays."
+                "with 422, and the previously stored state stays.\n\n"
+                "A save may name the lease it is made under, with ``lease`` "
+                "and ``holder``. It is then stored only if that holder has "
+                "that lease as the state is written, by core's clock, and is "
+                "otherwise refused with 409. So a process that lost its lease "
+                "cannot overwrite the state its successor saved. Saving does "
+                "not renew the lease. A save that names no lease is not "
+                "checked (opensrm-3fw1)."
             ),
             "operationId": "putComponentState",
             "tags": ["component-state"],
@@ -624,6 +631,26 @@ PATHS: dict[str, dict] = {
                     "required": True,
                     "description": "Component name identifying the worker.",
                     "schema": {"type": "string"},
+                },
+                {
+                    "name": "lease",
+                    "in": "query",
+                    "required": False,
+                    "description": (
+                        "The named lease (``/leases/{name}``) this save is "
+                        "made under. Needs ``holder``."
+                    ),
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 256},
+                },
+                {
+                    "name": "holder",
+                    "in": "query",
+                    "required": False,
+                    "description": (
+                        "Who the save says holds ``lease``, as it named "
+                        "itself when it took it. Needs ``lease``."
+                    ),
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 256},
                 },
             ],
             "requestBody": {
@@ -653,6 +680,20 @@ PATHS: dict[str, dict] = {
                         },
                     },
                 },
+                "409": {
+                    "description": (
+                        "``lease_not_held``: ``holder`` does not have "
+                        "``lease`` (never taken, released, expired, or "
+                        "another's). ``detail`` is ``{name, holder, "
+                        "expires_at}`` of the lease as it stands, the last "
+                        "two null when no one holds it. Nothing is written."
+                    ),
+                    "content": {
+                        "application/json": {
+                            "schema": {"$ref": "#/components/schemas/ErrorEnvelope"},
+                        },
+                    },
+                },
                 "422": {
                     "description": (
                         "The body cannot be stored and returned as sent: "
@@ -660,7 +701,10 @@ PATHS: dict[str, dict] = {
                         "more than 512 levels, holding NaN or Infinity, or "
                         "holding text that is not valid Unicode) or "
                         "``reserved_key`` (a top-level "
-                        "``component`` key). Nothing is written."
+                        "``component`` key). Or ``missing_fields`` (one of "
+                        "``lease`` and ``holder`` without the other, or "
+                        "blank) or ``invalid_parameter`` (either over 256 "
+                        "characters). Nothing is written."
                     ),
                     "content": {
                         "application/json": {

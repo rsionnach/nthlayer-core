@@ -80,6 +80,7 @@ from nthlayer_core.store import (
     RecordConflict,
     ChangeConflict,
     InvalidComponentState,
+    LeaseNotHeld,
     Noncanonical,
     Store,
     child_value_problem,
@@ -1548,9 +1549,9 @@ LEASE_HOLDER_MAX = 256
 LEASE_NAME_MAX = 256
 
 
-def _lease_name_error(name: str) -> JSONResponse | None:
+def _lease_name_error(name: str, param: str = "name") -> JSONResponse | None:
     if len(name) > LEASE_NAME_MAX:
-        return _invalid_parameter("name", f"at most {LEASE_NAME_MAX} characters")
+        return _invalid_parameter(param, f"at most {LEASE_NAME_MAX} characters")
     return None
 
 
@@ -1875,6 +1876,21 @@ async def get_suppressions(request: Request) -> JSONResponse:
     return JSONResponse(results)
 
 
+def _claimed_lease(params) -> tuple[tuple[str, str] | None, JSONResponse | None]:
+    """The ``(lease, holder)`` a save names, or None when it names neither.
+
+    Half a claim is refused, never read as none: that would store the save
+    unchecked."""
+    if "lease" not in params and "holder" not in params:
+        return None, None
+    name, holder = params.get("lease"), params.get("holder")
+    if name is None or not name.strip():
+        return None, JSONResponse(
+            {"error": "missing_fields", "detail": {"fields": ["lease"]}}, status_code=422)
+    err = _lease_name_error(name, "lease") or _lease_holder_error(holder)
+    return (None, err) if err else ((name, holder), None)
+
+
 async def put_component_state(request: Request) -> JSONResponse:
     """Save a component's processing state: the whole JSON object, as sent.
 
@@ -1884,15 +1900,31 @@ async def put_component_state(request: Request) -> JSONResponse:
     ``component`` key (GET adds it), nests objects and arrays more than
     MAX_COMPONENT_STATE_DEPTH (512) levels, holds NaN or Infinity, or holds
     text that is not valid Unicode (a lone surrogate).
+
+    A save that names its ``lease`` and ``holder`` is refused with 409
+    ``lease_not_held`` unless that holder has the lease as the state is
+    written [opensrm-3fw1].
     """
     component = request.path_params["component"]
+    lease, err = _claimed_lease(request.query_params)
+    if err:
+        return err
     body, err = await _parse_json_body(request, check_sendable=False)
     if err:
         return err
 
     store = _get_store()
     try:
-        stored_bytes = store.put_component_state(component, body, recorded_by=_principal_name(request))
+        stored_bytes = store.put_component_state(
+            component, body, recorded_by=_principal_name(request), lease=lease)
+    except LeaseNotHeld as exc:
+        current = exc.current or {}
+        return JSONResponse(
+            {"error": "lease_not_held", "detail": {
+                "name": exc.name, "holder": current.get("holder"),
+                "expires_at": current.get("expires_at")}},
+            status_code=409,
+        )
     except InvalidComponentState as exc:
         if exc.code == "reserved_key":
             return JSONResponse(
@@ -1903,6 +1935,8 @@ async def put_component_state(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": "invalid_json", "detail": {"message": str(exc)}}, status_code=422
         )
+    except Exception as e:
+        return _store_error_response("put_component_state", e, component=component)
     # No size cap (opensrm-youu): the size is logged so one can be chosen.
     logger.info("component_state_stored", component=component, bytes=stored_bytes)
     return JSONResponse({"ok": True, "component": component}, status_code=200)
