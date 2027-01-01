@@ -29,6 +29,9 @@ URL = "/component-state/respond"
 OLD = {"cursor": 1}
 NEW = {"cursor": 2}
 NAMED = {"lease": LEASE, "holder": MINE}
+# What core logs for a save it refuses, beside who holds the lease.
+REFUSED = {"event": "component_state_lease_not_held", "log_level": "warning",
+           "component": "respond", "lease": LEASE, "holder": MINE}
 
 
 @pytest.fixture
@@ -138,19 +141,21 @@ class TestSave:
         assert r.json() == {"error": "lease_not_held", "detail": {
             "name": LEASE, "holder": None, "expires_at": None}}
         assert _row(store) == before
-        assert "component_state_stored" not in [entry["event"] for entry in logs]
+        assert logs == [REFUSED | {"held_by": None}]
 
     async def test_a_lease_another_holds_is_409_naming_them(self, client, store):
         store.put_component_state("respond", OLD, recorded_by="first")
         before = _row(store)
         _taken_over(store)
         lease = store.get_named_lease(LEASE)
-        r = await client.put(URL, params=NAMED, json=NEW)
+        with structlog.testing.capture_logs() as logs:
+            r = await client.put(URL, params=NAMED, json=NEW)
         assert r.status_code == 409
         assert r.json() == {"error": "lease_not_held", "detail": {
             "name": LEASE, "holder": OTHER, "expires_at": lease["expires_at"]}}
         assert _row(store) == before
         assert store.get_named_lease(LEASE) == lease
+        assert logs == [REFUSED | {"held_by": OTHER}]
 
     @pytest.mark.parametrize("holder", ["host-a/2e", "HOST-A/1F", MINE + " ", "host-a"])
     async def test_a_holder_is_the_whole_id_as_sent(self, client, store, holder):

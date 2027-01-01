@@ -1936,6 +1936,9 @@ async def put_component_state(request: Request) -> JSONResponse:
             component, body, recorded_by=_principal_name(request), lease=lease)
     except LeaseNotHeld as exc:
         current = exc.current or {}
+        logger.warning(
+            "component_state_lease_not_held", component=component, lease=exc.name,
+            holder=lease[1], held_by=current.get("holder"))
         return JSONResponse(
             {"error": "lease_not_held", "detail": {
                 "name": exc.name, "holder": current.get("holder"),

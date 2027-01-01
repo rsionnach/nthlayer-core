@@ -532,7 +532,10 @@ Core-specific methods (not on the VerdictStore ABC):
   The endpoint logs `component_state_stored` (`component`, `bytes`) at
   info for every stored PUT. Workers PUT once per module per cycle, so
   expect it at that rate: it is there to choose a size cap from
-  (opensrm-youu); lower the level or sample it once a cap exists.
+  (opensrm-youu); lower the level or sample it once a cap exists. A save
+  refused for its lease logs `component_state_lease_not_held` (`component`,
+  `lease`, `holder` as the save named it, `held_by` or null) at warning
+  [opensrm-3fw1].
 - `_migrate()` runs in `_init_schema` after the `CREATE TABLE IF NOT
   EXISTS` script, which does not alter a table that exists. It adds
   `component_state.state` to a database created by 4.0.x, inside a write
