@@ -152,6 +152,29 @@ class TestSave:
         assert _row(store) == before
         assert store.get_named_lease(LEASE) == lease
 
+    @pytest.mark.parametrize("holder", ["host-a/2e", "HOST-A/1F", MINE + " ", "host-a"])
+    async def test_a_holder_is_the_whole_id_as_sent(self, client, store, holder):
+        """workers names itself <instance>/<random>: two processes on one
+        host share the first half."""
+        _taken(store)
+        r = await client.put(URL, params={"lease": LEASE, "holder": holder}, json=NEW)
+        assert (r.status_code, r.json()["detail"]["holder"]) == (409, MINE)
+        assert store.get_component_state("respond") is None
+
+    async def test_any_component_under_any_lease(self, client, store):
+        """Core does not tie a component's name to a lease's."""
+        params = {"lease": "nightly", "holder": MINE}
+        assert (await client.put("/component-state/x", params=params, json=NEW)).status_code == 409
+        assert store.get_component_state("x") is None
+        store.acquire_named_lease("nightly", MINE, 30)
+        assert (await client.put("/component-state/x", params=params, json=NEW)).status_code == 200
+        assert store.get_component_state("x") == {**NEW, "component": "x"}
+
+    async def test_who_saved_is_recorded_as_ever(self, client, store):
+        _taken(store)
+        assert (await client.put(URL, params=NAMED, json=NEW)).status_code == 200
+        assert _row(store)["recorded_by"] == "anonymous"
+
     async def test_the_new_holder_saves_and_the_old_one_still_cannot(self, client, store):
         _taken_over(store)
         r = await client.put(URL, params={"lease": LEASE, "holder": OTHER}, json=NEW)
@@ -300,6 +323,9 @@ async def test_a_store_failure_is_core_s_own_500(client, store, monkeypatch):
         raise RuntimeError("UNDISCLOSED")
 
     monkeypatch.setattr(store, "put_component_state", boom)
-    r = await client.put(URL, json=NEW)
+    with structlog.testing.capture_logs() as logs:
+        r = await client.put(URL, json=NEW)
+    assert [(e["event"], e["handler"], e["component"]) for e in logs] == [
+        ("core_store_error", "put_component_state", "respond")]
     assert r.status_code == 500
     assert r.json() == {"error": "internal_error", "detail": {"message": "store operation failed"}}

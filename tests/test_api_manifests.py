@@ -1122,16 +1122,20 @@ class TestDependencyKind:
 _LATENCY_THRESHOLD = "opensrm.nthlayer.io/latency-threshold"
 
 
-def _latency_slo(name, bound):
+def _latency_slo(name, bound, ratio=None):
     """opensrm spec/v2/examples/service-manifest-full.yaml's inline latency
-    SLO (CORE §4.2.1: a Duration, whole number and unit)."""
-    return {
+    SLO (CORE §4.2.1: a Duration, whole number and unit). With *ratio*, the
+    requests it counts too, as in examples/slos/payment-latency-p99.yaml."""
+    slo = {
         "apiVersion": "openslo/v1",
         "kind": "SLO",
         "metadata": {"name": name, "annotations": {_LATENCY_THRESHOLD: bound}},
         "spec": {"service": "payment-service",
                  "objectives": [{"displayName": "99% in time", "target": 0.99}]},
     }
+    if ratio is not None:
+        slo["spec"]["indicator"] = {"metadata": {"name": name}, "spec": {"ratioMetric": ratio}}
+    return slo
 
 
 def _availability_slo():
@@ -1158,12 +1162,14 @@ class TestLatencyBound:
 
     async def test_each_slo_has_its_own_or_none(self, client, catalogue, specs_dir):
         _write_v2_service(specs_dir, "payment-v2", slos=[
-            _latency_slo("fast", "100ms"), _availability_slo(), _latency_slo("slow", "3s"),
+            _latency_slo("fast", "100ms"), _availability_slo(),
+            _latency_slo("slow", "3s", {"total": _ratio_part(TOTAL), "good": _ratio_part(GOOD)}),
         ])
         catalogue.load()
         listed = {m["name"]: m for m in (await client.get("/manifests")).json()}
         assert [s.get("threshold_ms", "absent") for s in listed["payment-v2"]["slos"]] == [
             100, "absent", 3000]
+        assert listed["payment-v2"]["slos"][2]["good_query"] == GOOD
 
     async def test_a_legacy_threshold_is_served_too(self, client, catalogue, specs_dir):
         """The legacy format's own key, as common's critical-api template has it."""

@@ -13,6 +13,7 @@ import json
 from dataclasses import asdict
 
 import pytest
+import structlog
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
 from nthlayer_common.verdicts.models import RELATION_RULES, Relation
@@ -41,9 +42,10 @@ async def client(store):
 
 
 def _verdict(vid: str, *relations: tuple[str, str], at: str = "2027-01-01T10:00:00+00:00",
-             parent_ids: tuple[str, ...] = (), target_kind: str = "verdict") -> dict:
+             parent_ids: tuple[str, ...] = (), target_kind: str = "verdict",
+             type: str = "operator_note", service: str = "checkout") -> dict:
     return {
-        "id": vid, "type": "operator_note", "service": "checkout", "created_at": at,
+        "id": vid, "type": type, "service": service, "created_at": at,
         "parent_ids": list(parent_ids),
         "relations": [asdict(Relation(kind=k, id=t, target_kind=target_kind))
                       for k, t in relations],
@@ -133,15 +135,17 @@ class TestWhichVerdicts:
         assert await _ids(client, "/verdicts/never/referrers") == []
 
     async def test_oldest_first_then_by_id(self, client, store):
-        """By instant, not by the text sent: 11:30+02:00 is 09:30 UTC."""
+        """By instant, not by the text sent: 11:30+02:00 is 09:30 UTC. Of
+        whatever type and service, in the one order."""
         store.put_verdict(_verdict("target"))
-        for vid, at in (
-            ("a-late", "2027-01-01T10:00:01+00:00"),
-            ("c-tie", "2027-01-01T10:00:00+00:00"),
-            ("b-tie", "2027-01-01T10:00:00+00:00"),
-            ("z-early", "2027-01-01T11:30:00+02:00"),
+        for vid, at, type_, service in (
+            ("a-late", "2027-01-01T10:00:01+00:00", "operator_note", "checkout"),
+            ("c-tie", "2027-01-01T10:00:00+00:00", "autonomy_change", "payments"),
+            ("b-tie", "2027-01-01T10:00:00+00:00", "operator_note", "checkout"),
+            ("z-early", "2027-01-01T11:30:00+02:00", "remediation", "fraud"),
         ):
-            store.put_verdict(_verdict(vid, ("annotates", "target"), at=at))
+            store.put_verdict(_verdict(
+                vid, ("annotates", "target"), at=at, type=type_, service=service))
         expected = ["z-early", "b-tie", "c-tie", "a-late"]
         assert await _ids(client, "/verdicts/target/referrers") == expected
         assert await _ids(client, "/verdicts/target/referrers?kinds=annotates") == expected
@@ -210,7 +214,10 @@ class TestWhatEachCarries:
             raise RuntimeError("UNDISCLOSED")
 
         monkeypatch.setattr(store, "referrers_of", boom)
-        r = await client.get("/verdicts/target/referrers")
+        with structlog.testing.capture_logs() as logs:
+            r = await client.get("/verdicts/target/referrers")
+        assert [(e["event"], e["handler"], e["verdict_id"]) for e in logs] == [
+            ("core_store_error", "get_verdict_referrers", "target")]
         assert r.status_code == 500
         assert r.json() == {"error": "internal_error",
                             "detail": {"message": "store operation failed"}}
